@@ -37,6 +37,7 @@ python -m breakpoint quantize --policy runs/v2field/policy_v2field.npz --gated -
 
 # 5. humanoid lab: envelopes and job odds, hazard log, design levers, fleet fit, teleop episode filter
 python -m breakpoint humanoid --trials 150 --out runs/humanoid/baseline.json
+python -m breakpoint humanoid --trials 150 --two-wheeled --out runs/humanoid/two_wheeled.json
 python -m breakpoint hazards  --out runs/humanoid/hazards.md
 python -m breakpoint design   --trials 150 --out runs/humanoid/levers.json
 python -m breakpoint fleet    --log runs/fleet/tote-handling.jsonl --out runs/fleet/tote-handling.json
