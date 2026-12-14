@@ -342,17 +342,23 @@ def cmd_humanoid(a: argparse.Namespace) -> int:
         print(f"error: {a.payload:g} kg held {a.reach:g} m out puts the standing centre of mass past the foot; the model "
               "does not lean back to compensate, so pick a shorter reach or a lighter load", file=sys.stderr)
         return 2
-    bodies = BODIES
+    bodies = dict(BODIES)
+    env_fn, risk_fn = {}, {}
+    if a.two_wheeled:  # the self-balancing balancer, beside the three bodies the rest of the lab compares
+        from .two_wheeled import TWO_WHEELED, envelope_two_wheeled, job_risk_two_wheeled
+
+        bodies["two-wheeled"] = TWO_WHEELED
+        env_fn["two-wheeled"], risk_fn["two-wheeled"] = envelope_two_wheeled, job_risk_two_wheeled
     out = {"conditions": cond.to_dict(), "envelope": {}, "jobs": {}}
     print(f"Push-recovery envelope (largest survivable shove, N·s) · payload {a.payload} kg, μ {a.friction}, "
           f"latency {a.latency_ms:.0f} ms")
     for name, body in bodies.items():
-        env = envelope(body, cond)
+        env = env_fn.get(name, envelope)(body, cond)
         out["envelope"][name] = env
         print(f"  {name:>12}: " + "  ".join(f"{k} {v:.0f}" for k, v in env.items()))
     print(f"\nFailure odds by job ({a.trials} sampled shifts each, 95% upper bound in brackets)")
     for job in JOBS:
-        row = {n: job_risk(job, b, trials=a.trials, seed=a.seed) for n, b in bodies.items()}
+        row = {n: risk_fn.get(n, job_risk)(job, b, trials=a.trials, seed=a.seed) for n, b in bodies.items()}
         out["jobs"][job] = row
         cells = "   ".join(f"{n} {r['failure_rate']:.1%} (≤{r['failure_rate_upper_95']:.1%})" for n, r in row.items())
         print(f"  {job:<30} {cells}")
@@ -711,6 +717,8 @@ def main(argv: list[str] | None = None) -> int:
     hu.add_argument("--latency-ms", type=float, default=0.0)
     hu.add_argument("--trials", type=int, default=200)
     hu.add_argument("--seed", type=int, default=0)
+    hu.add_argument("--two-wheeled", action="store_true",
+                    help="also model a two-wheeled self-balancing body (breakpoint/two_wheeled.py)")
     hu.add_argument("--out")
     hu.set_defaults(fn=cmd_humanoid)
 

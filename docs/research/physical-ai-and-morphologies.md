@@ -10,6 +10,7 @@ measured in this repository (with the command that reproduces it) or cited.
 | Walking biped | Ankle torque, then capture-point stepping | Side shoves (the swing leg cannot cross the loaded one), slips, reach | `Humanoid` in `breakpoint/humanoid.py` |
 | Wheeled base | Drives under its capture point | Any step taller than a threshold (2.5 cm) | `WheeledBase()` |
 | Wheel-legged hybrid (four legs, a wheel at each foot) | Drives under its capture point; legs lift it onto steps | Steps over 15 cm | `WHEEL_LEGGED` |
+| Two-wheeled balancer | Drives its axle under the capture point (never statically stable front-to-back) | Side shoves past the track, motor acceleration, lag, steps over 5 cm | `breakpoint/two_wheeled.py` |
 | Quadruped (learned policy) | Whatever the PPO policy learned | Measured per axis by the breaking-point audit | `breakpoint/env.py`, MuJoCo |
 
 The 15 cm step-up for the hybrid matches published learned stair climbing on a wheel-legged robot: an RL
@@ -17,8 +18,33 @@ policy climbed 15 cm steps blind, inferring the step from proprioception ([arXiv
 Balance-based controllers on 12-DoF wheel-legged robots have climbed far higher obstacles (0.36 m,
 [arXiv:2109.09934](https://arxiv.org/pdf/2109.09934)), so 15 cm is a conservative, learned-controller figure.
 
-Not modelled yet: a two-wheeled self-balancing body (it is a pendulum on wheels with no static footprint
-fore and aft, and needs its own controller model).
+**Two-wheeled self-balancing body** (`breakpoint/two_wheeled.py`, `python -m breakpoint humanoid
+--two-wheeled`). A balancer has no static footprint front-to-back: its support is a few centimetres of tyre
+contact, so it stays up only by driving the axle under its capture point. Side to side it stands on its
+track width and cannot drive sideways. The model is the same pendulum with the centre of pressure at the
+axle (front-to-back) or anywhere across the track (side to side), an axle-speed law of 1.3 w times the
+capture-point offset seen one reaction delay late (the gain is tuned: 2 saturates the motors early and
+loses a third of the front limit), motor and traction limits on the axle's acceleration (less what holding
+it on a slope takes), and generic numbers (45 kg, 0.9 m, 25 cm track half-width, 4 m/s^2). Results
+(`runs/humanoid/two_wheeled.json`):
+
+| Push envelope, N·s | Front | Diagonal | Side |
+|---|---|---|---|
+| Biped | 92 | 63 | 44 |
+| Wheeled base | 137 | 157 | 120 |
+| Wheel-legged | 95 | 112 | 91 |
+| Two-wheeled balancer | 48 | 53 | 37 |
+
+Its side limit is exactly where the capture point reaches a wheel (m w times the track half-width, 37 N·s),
+and front-to-back it is limited by how hard the axle can accelerate (4 → 8 m/s^2 takes it from 48 to
+73 N·s), not by how far it may lean (0.35 or 0.7 rad: 48 either way). It is also the body most sensitive
+to lag: its front limit falls 48 → 41 → 36 → 19 N·s at 0, 50, 100 and 200 ms of latency (60% lost), where
+the biped, whose controller rolls its delayed measurement forward (a Smith predictor), goes 92 → 79 → 67
+→ 49 (47% lost); the balancer's drive acts on the raw delayed measurement, as the wheeled base's does. Yet on the
+job profiles it is close to the biped (tote handling 4.7% against 6.0%, trailer unloading 18.0% against
+17.3%, teleoperated data collection 6.0% against 7.3%), because most job shoves are small; and it is
+blocked by home-care stairs on 35% of routes. A small envelope does not mean high job odds, and the
+reverse: the reason Breakpoint reports both.
 
 **Mobile manipulation, first step.** A tote held further out shifts the combined centre of mass forward
 (`python -m breakpoint humanoid --payload 20 --reach 0.45`, and the "Held this far out" slider). With
@@ -427,7 +453,8 @@ is enough for a protective stop or a controlled-fall behaviour (hazard H1/H6's m
   adversarial training and loads past 25 kg to it, and publish the result after review.
 - Search for holes faster than a 0.5 N·s brute-force scan (a falsification search), since neither bisection
   nor a coarse grid can certify a non-monotonic success set.
-- A pendulum-on-wheels model for two-wheeled self-balancing robots.
+- Put the two-wheeled balancer in the browser lab, the hazard log and fleet fit (it is Python-only, beside
+  the three shared bodies), and give it a learned balancing policy to audit.
 - Arm motion during a task (a moving centre of mass), not just a static reach, and the lean-back a real
   controller uses to carry a load far out.
 - Chunking with the policy's own inference-time distribution (measured, not a constant).
