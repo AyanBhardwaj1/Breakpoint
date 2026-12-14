@@ -120,6 +120,38 @@ def main(out: Path | None = None, replays: bool = True) -> int:
     episodes = ROOT / "runs" / "episodes" / "teleop-demo.jsonl"
     if episodes.is_file():
         shutil.copy2(episodes, data / "teleop-episodes.jsonl")
+    chunking = ROOT / "runs" / "humanoid" / "chunking.json"
+    if chunking.is_file():
+        shutil.copy2(chunking, data / "chunking.json")
+    stepper = ROOT / "runs" / "humanoid" / "rl" / "stepper.npz"
+    if stepper.is_file():  # the learned residual stepping policy, for the lab's "learned stepping" toggle
+        from breakpoint.humanoid_rl import StepPolicy
+
+        (data / "stepper.json").write_text(json.dumps(StepPolicy.load(stepper).to_json(), separators=(",", ":")))
+        for name, folder in (("hardened", "imitate_adv2"), ("audited", "imitate_s2_accumulated_r4")):
+            src = ROOT / "runs" / "humanoid" / "extra" / folder / "stepper.npz"
+            if src.is_file():  # the adversarially trained and the audit-trained steppers, extra lab controllers
+                (data / f"stepper_{name}.json").write_text(json.dumps(StepPolicy.load(src).to_json(),
+                                                                      separators=(",", ":")))
+    fall = ROOT / "runs" / "humanoid" / "fall_predict.json"
+    if fall.is_file():
+        shutil.copy2(fall, data / "fall_predict.json")
+    rl_eval = ROOT / "runs" / "humanoid" / "rl" / "evaluation.json"
+    if rl_eval.is_file():  # the published policy's audit, plus summaries of the other learned controllers
+        rl = json.loads(rl_eval.read_text())
+        others = rl.setdefault("other_modes", {})
+        for name, folder in (("scratch", "rl_scratch"), ("imitation", "rl_imitate"), ("hip", "rl_hip")):
+            f = ROOT / "runs" / "humanoid" / folder / "evaluation.json"
+            if f.is_file():
+                e = json.loads(f.read_text())
+                ev, hist = e["evaluation"], e.get("training") or [{}]
+                others[name] = {"envelope": ev["envelope"]["learned"], "jobs_fixed": ev["jobs"]["fixed"],
+                                "jobs_broken": ev["jobs"]["broken"], "p_value": ev["jobs"]["p_value"],
+                                "samples": max((h.get("samples", 0) for h in hist), default=0),
+                                "finetune_iterations": sum("iteration" in h for h in hist),
+                                "curve": [h["shove_scale"] for h in hist if "shove_scale" in h],
+                                "episodes_per_iteration": e.get("episodes_per_iteration")}
+        (data / "rl.json").write_text(json.dumps(rl, indent=1))
     levers = ROOT / "runs" / "humanoid" / "levers.json"
     if levers.is_file():
         shutil.copy2(levers, data / "levers.json")

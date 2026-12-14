@@ -19,6 +19,8 @@ CASES = [
     ("biped", 45.0, 90.0, {}), ("biped", 61.0, 103.0, {"friction": 0.5, "floor_slope_deg": -2.7, "payload_kg": 15.0}),
     ("biped", 60.0, 180.0, {"friction": 0.1}),
     ("biped", 64.1, 38.3, {"friction": 0.5, "payload_kg": 16.3, "floor_slope_deg": 2.5, "latency_s": 0.023, "actuator_strength": 0.83}), ("biped", 40.0, 180.0, {"friction": 0.35}), ("biped", 30.0, -90.0, {}), ("biped", 35.0, 180.0, {"actuator_strength": 0.6}),
+    ("wheel-legged", 80.0, -90.0, {}), ("wheel-legged", 0.0, 0.0, {"floor_step_m": 0.12}),
+    ("wheel-legged", 0.0, 0.0, {"floor_step_m": 0.17}), ("wheel-legged", 90.0, 135.0, {"latency_s": 0.1, "friction": 0.4}),
     ("wheeled", 100.0, -90.0, {}), ("wheeled", 90.0, 0.0, {"latency_s": 0.025}), ("wheeled", 0.0, 0.0, {"floor_step_m": 0.10}), ("wheeled", 80.0, 135.0, {"friction": 0.3}),
 ]
 
@@ -36,8 +38,10 @@ def test_js_recovery_matches_python():
     calls = ",".join(f"H.recover({json.dumps(b)}, {j}, {d}, {json.dumps(c)}, false)" for b, j, d, c in CASES)
     js = run_js(f"[{calls}]")
     for (body, imp, deg, c), got in zip(CASES, js):
-        py = (recover_wheeled(imp, deg, WheeledBase(), Conditions(**c)) if body == "wheeled"
-              else recover(imp, deg, Humanoid(), Conditions(**c)))
+        from breakpoint.humanoid import BODIES
+
+        py = (recover(imp, deg, Humanoid(), Conditions(**c)) if body == "biped"
+              else recover_wheeled(imp, deg, BODIES[body], Conditions(**c)))
         assert got["recovered"] == py.recovered, (body, imp, deg, c, got["reason"], py.reason)
         assert got["steps"] == py.steps
         assert got["reason"].split(":")[0] == py.reason.split(":")[0]
@@ -97,3 +101,86 @@ def test_js_episode_filter_matches_python():
     out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60, check=True).stdout.splitlines()
     assert json.loads(out[0]) == [[v["tag"], v["reasons"]] for v in filter_episodes(eps)["verdicts"]]
     assert "record 1" in json.loads(out[1]) and "impulse_ns" in json.loads(out[1])
+
+
+def test_js_learned_stepper_matches_python():
+    import numpy as np
+
+    from breakpoint.humanoid_rl import StepPolicy
+
+    pol = StepPolicy(seed=5, hidden=16)
+    rng = np.random.default_rng(0)
+    pol.obs_norm.update(rng.standard_normal((50, 10)))
+    pol.actor.W[-1] *= 50  # make the outputs large enough that clipping is exercised too
+    obs = rng.standard_normal((6, 10)).tolist()
+    pjs = Path(__file__).resolve().parent.parent / "site" / "assets" / "policy.js"
+    node = shutil.which("node")
+    if node is None:
+        pytest.fail("node is required to check the browser port")
+    script = (f"const P = require({json.dumps(str(pjs))}); const s = P.makeStepper({json.dumps(pol.to_json())});"
+              f" console.log(JSON.stringify({json.dumps(obs)}.map(s)));")
+    js = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=True).stdout)
+    py = [pol.deterministic()(np.array(o)).tolist() for o in obs]
+    assert np.allclose(js, py, atol=1e-12)
+    # and a whole recovery with the learned stepper agrees between the two ports
+    stepper_js = f"P.makeStepper({json.dumps(pol.to_json())})"
+    expr = (f"const H = require({json.dumps(str(JS))}); const P = require({json.dumps(str(pjs))});"
+            f" const r = H.recover({{kind: 'biped', stepper: {stepper_js}}}, 45, -90, {{}}, false);"
+            " console.log(JSON.stringify([r.recovered, r.steps, r.time_s]));")
+    got = json.loads(subprocess.run([node, "-e", expr], capture_output=True, text=True, timeout=30, check=True).stdout)
+    py_r = recover(45, -90, cond=Conditions(), stepper=pol.deterministic())
+    assert got[0] == py_r.recovered and got[1] == py_r.steps and abs(got[2] - py_r.time_s) < 0.003
+
+
+def test_js_scratch_stepper_matches_python():
+    import numpy as np
+
+    from breakpoint.humanoid_rl import StepPolicy
+
+    pol = StepPolicy(seed=7, hidden=16, mode="scratch")
+    pol.actor.W[-1] *= 40
+    obs = np.random.default_rng(1).standard_normal((5, 10)).tolist()
+    pjs = Path(__file__).resolve().parent.parent / "site" / "assets" / "policy.js"
+    script = (f"const P = require({json.dumps(str(pjs))}); const s = P.makeStepper({json.dumps(pol.to_json())});"
+              f" console.log(JSON.stringify({json.dumps(obs)}.map(s)));")
+    js = json.loads(subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=30,
+                                   check=True).stdout)
+    assert np.allclose(js, [pol.deterministic()(np.array(o)).tolist() for o in obs], atol=1e-12)
+
+
+def test_js_hip_strategy_matches_python():
+    from dataclasses import replace
+
+    hip = replace(Humanoid(), hip_torque=120.0)
+    cases = [(47.0, -90.0, {}), (95.0, 180.0, {}), (60.0, 135.0, {"latency_s": 0.05, "payload_kg": 10.0}), (30.0, 0.0, {})]
+    calls = ",".join(f'H.recover({{kind: "biped", hip_torque: 120}}, {j}, {d}, {json.dumps(c)}, false)' for j, d, c in cases)
+    js = run_js(f"[{calls}]")
+    for (imp, deg, c), got in zip(cases, js):
+        py = recover(imp, deg, hip, Conditions(**c))
+        assert got["recovered"] == py.recovered and got["steps"] == py.steps, (imp, deg, c)
+        assert got["time_s"] == pytest.approx(py.time_s, abs=0.003)
+    assert run_js('H.breakingPoint({kind: "biped", hip_torque: 120}, -90, {}, 200, 10)') == pytest.approx(
+        breaking_point(-90.0, hip, iters=10), abs=0.05)
+
+
+def test_js_attack_and_shield_match_python():
+    import numpy as np
+
+    from breakpoint.humanoid_rl import StepPolicy, adversarial_stepper, shielded
+
+    pol = StepPolicy(seed=3, hidden=16, mode="scratch")
+    pol.actor.W[-1] *= 30
+    rng = np.random.default_rng(4)
+    obs = (rng.standard_normal((6, 10)) * 0.3).tolist()
+    pjs = Path(__file__).resolve().parent.parent / "site" / "assets" / "policy.js"
+    script = (f"const P = require({json.dumps(str(pjs))}); const s = P.makeStepper({json.dumps(pol.to_json())});"
+              " const R = {max_step: 0.55, max_lateral_step: 0.40};"
+              f" const O = {json.dumps(obs)};"
+              " console.log(JSON.stringify([O.map(P.adversarialStepper(s, 0.02)), O.map(P.shielded(s, R, 0.1)),"
+              " O.map(P.shielded(P.adversarialStepper(s, 0.05), R, 0.1))]));")
+    adv_js, sh_js, both_js = json.loads(subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True,
+                                                       timeout=30, check=True).stdout)
+    o = [np.array(x) for x in obs]
+    assert np.allclose(adv_js, [adversarial_stepper(pol, 0.02)(x) for x in o], atol=1e-9)
+    assert np.allclose(sh_js, [shielded(pol.deterministic(), 0.1)(x) for x in o], atol=1e-12)
+    assert np.allclose(both_js, [shielded(adversarial_stepper(pol, 0.05), 0.1)(x) for x in o], atol=1e-9)

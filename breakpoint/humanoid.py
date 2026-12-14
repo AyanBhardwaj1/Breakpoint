@@ -55,6 +55,15 @@ class Humanoid:
     max_step_up: float = 0.18  # m, tallest step the legs can climb
     ankle_torque: float = 150.0  # N·m per ankle: caps how far the CoP can move from the ankle
     swing_load_factor: float = 0.6  # swing slows by this fraction per body-mass of payload
+    # Hip strategy (linear inverted pendulum plus flywheel, Pratt et al. 2006): swinging the torso shifts the
+    # centroidal moment pivot by tau/(m g) for a moment. Off by default (0 N·m), so every other result is unchanged.
+    hip_torque: float = 0.0  # N·m the hips can put on the torso
+    torso_inertia: float = 5.0  # kg·m² of the upper body about the hips
+    torso_max_angle: float = 0.4  # rad the torso may swing before it must stop
+    # What a learned stepper observes: False = the true current CoM state (the original, generous setting);
+    # True = the CoM state as measured, one control latency ago (what the analytic controller measures), with
+    # any estimate error applied to it too. Analytic controllers do not read it.
+    delayed_obs: bool = False
 
     @property
     def omega(self) -> float:
@@ -129,7 +138,8 @@ def _ticks(latency_s: float) -> int:
 
 
 def recover(impulse: float, direction_deg: float, robot: Humanoid = Humanoid(), cond: Conditions = Conditions(),
-            record: bool = False, horizon_s: float = 5.0) -> Recovery:
+            record: bool = False, horizon_s: float = 5.0, stepper=None, on_touchdown=None, hip=None,
+            explain_slip: bool = True, estimate_error=None) -> Recovery:
     """Simulate a CoM impulse (N·s) and the capture-point stepping controller.
 
     The robot starts in double support; the push lands on the CoM. The controller:
@@ -167,6 +177,7 @@ def recover(impulse: float, direction_deg: float, robot: Humanoid = Humanoid(), 
     planned = None
     latency_steps = _ticks(cond.latency_s)
     history: list[np.ndarray] = []
+    states: list[tuple[np.ndarray, np.ndarray]] = []  # (x, v) per tick, for a delayed learned-stepper observation
     rec = Recovery(False, 0, "", 0.0)
     max_offset = cond.friction * z  # friction cone: horizontal force <= mu * m * g
 
@@ -187,6 +198,7 @@ def recover(impulse: float, direction_deg: float, robot: Humanoid = Humanoid(), 
     cop_sum = (e_n - 1.0) * p0
     tick = 0
     swing_stance = stance.copy()  # the loaded foot during the first swing (set when the step is planned)
+    hip_decided, hip_t0, hip_dir, hip_amp, hip_t1 = False, None, np.zeros(2), 0.0, 0.0
 
     while t < horizon_s:
         xi = x + v / w + bias
@@ -194,6 +206,12 @@ def recover(impulse: float, direction_deg: float, robot: Humanoid = Humanoid(), 
         # Until the delay has elapsed the controller still sees the robot standing still (pre-push state).
         seen = history[-1 - latency_steps] if len(history) > latency_steps else pre_push
         est = e_n * seen - cop_sum if latency_steps else seen
+        est_err = np.zeros(2)
+        if estimate_error is not None:  # a faulty or attacked state estimate: every controller reads this one
+            est_err = np.asarray(estimate_error(est - stance), dtype=float)
+            est = est + est_err
+        if robot.delayed_obs:
+            states.append((x.copy(), v.copy()))
         half_w = support_half_w if double_support else robot.foot_half_width
         lo, hi = foot_box(stance, half_w)
         if planned is not None and double_support:
@@ -210,11 +228,22 @@ def recover(impulse: float, direction_deg: float, robot: Humanoid = Humanoid(), 
             rec.reason = f"slipped: needed friction {need / z:.2f} > {cond.friction:.2f}"
             # Attribute the cause honestly: a falling robot's foot always slips in the end. Only call it a
             # slip if the same shove would have been recovered on a floor with ample grip.
-            if cond.friction < GRIPPY:
-                grippy = recover(impulse, direction_deg, robot, replace(cond, friction=GRIPPY), horizon_s=horizon_s)
+            if cond.friction < GRIPPY and explain_slip:
+                grippy = recover(impulse, direction_deg, robot, replace(cond, friction=GRIPPY), horizon_s=horizon_s,
+                                 stepper=stepper, hip=hip, explain_slip=False, estimate_error=estimate_error)
                 if not grippy.recovered:  # the cause comes first; the event (steps, time) is this run's slip
                     rec.reason = f"{grippy.reason}: the foot slipped first, {t:.2f} s after the shove; ample grip would not have saved it"
             break
+        if hip_t0 is not None and t - hip_t0 < 2 * hip_t1:
+            # bang-bang torso swing: accelerate the torso, then brake so it stops at its angle limit; the
+            # centroidal moment pivot (what drives the CoM) moves by tau/(m g), forward then back
+            sign = 1.0 if t - hip_t0 < hip_t1 else -1.0
+            p = p + sign * hip_amp * robot.hip_torque / (m * G) * hip_dir
+            # the ground force follows the shifted pivot, so friction limits it too: the controller caps the
+            # torso torque at what the floor can take (the pivot stays inside the friction disc around the CoM)
+            off = float(np.linalg.norm(p - x))
+            if off > max_offset:
+                p = x + (p - x) * (max_offset / off)
         if latency_steps:
             j = tick % latency_steps
             cop_sum = e_dt * cop_sum + (e_dt - 1.0) * p - e_n * (e_dt - 1.0) * cop_ring[j]
@@ -236,6 +265,27 @@ def recover(impulse: float, direction_deg: float, robot: Humanoid = Humanoid(), 
             # step where the (estimated) capture point will be at touchdown, given the CoP during the swing
             pred = p_swing + (est - p_swing) * math.exp(w * swing)
             step_vec = pred - stance
+            if robot.delayed_obs:  # the measured state, one latency late, with the same estimate error
+                xo, vo = states[-1 - latency_steps] if len(states) > latency_steps else (pre_push - bias, np.zeros(2))
+                xo = xo + est_err
+            else:
+                xo, vo = x, v
+            obs = np.array([xo[0] - stance[0], xo[1] - stance[1], vo[0], vo[1], est[0] - stance[0], est[1] - stance[1],
+                            float(steps), 1.0 if double_support else 0.0, step_vec[0], step_vec[1]])
+            if robot.hip_torque > 0 and not hip_decided:
+                # one torso swing per recovery (it cannot swing back in time): the analytic rule throws it
+                # fully toward the capture point; a learned `hip` policy chooses direction and strength
+                hip_decided = True
+                err = est - p
+                h = np.asarray(hip(obs), dtype=float)[:2] if hip is not None else err / (np.linalg.norm(err) + 1e-12)
+                amp = min(1.0, float(np.linalg.norm(h)))
+                if amp > 0.05:
+                    hip_t0, hip_dir, hip_amp = t, h / np.linalg.norm(h), amp
+                    hip_t1 = math.sqrt(robot.torso_max_angle * robot.torso_inertia / (amp * robot.hip_torque))
+            if stepper is not None:
+                # a learned residual on the analytic footstep; the physical limits below still apply
+                # (reach and lateral reach clip whatever the policy asks for: safety by projection)
+                step_vec = step_vec + np.asarray(stepper(obs), dtype=float)[:2]
             reach = float(np.linalg.norm(step_vec))
             if reach > robot.max_step:
                 step_vec = step_vec * (robot.max_step / reach)
@@ -247,6 +297,8 @@ def recover(impulse: float, direction_deg: float, robot: Humanoid = Humanoid(), 
             planned = None
             double_support = False
             steps += 1
+            if on_touchdown is not None:  # where the capture point actually is when the foot lands (a training signal)
+                on_touchdown(xi - stance)
             if record:
                 rec.footsteps.append((round(t, 3), round(float(stance[0]), 4), round(float(stance[1]), 4), steps % 2))
         # integrate LIP (semi-implicit Euler)
@@ -290,6 +342,17 @@ class WheeledBase:
     max_speed: float = 1.5  # m/s
     reaction_s: float = 0.05  # drive reaction time on top of control latency
     max_step_up: float = 0.025  # m: wheels roll over a threshold, not a curb or stair
+
+
+# A wheel-legged hybrid: four short legs with a wheel at each foot, so it stands statically stable (a
+# two-wheeled self-balancing design would need its own pendulum model). It balances and recovers like the wheeled base
+# (drive under the capture point), with a smaller, lighter body and a more agile drive, and its legs let it
+# lift onto curbs and stairs that stop a plain wheeled base. Generic numbers, not a model of any product.
+WHEEL_LEGGED = WheeledBase(mass_kg=60.0, com_height=0.85, half_length=0.20, half_width=0.18, max_accel=4.0,
+                           max_speed=2.5, reaction_s=0.04, max_step_up=0.15)
+
+# Every body the lab compares, by name (the CLI, hazard log, fleet fit and the site all use this order).
+BODIES = {"biped": Humanoid(), "wheeled": WheeledBase(), "wheel-legged": WHEEL_LEGGED}
 
 
 def recover_wheeled(impulse: float, direction_deg: float, base: WheeledBase = WheeledBase(),
@@ -347,7 +410,8 @@ def recover_wheeled(impulse: float, direction_deg: float, base: WheeledBase = Wh
             rec.capture.append((round(t, 3), round(float(xi[0]), 4), round(float(xi[1]), 4)))
             rec.footsteps.append((round(t, 3), round(float(b[0]), 4), round(float(b[1]), 4), 2))
         xi_rel = x + v / w + bias - b
-        if np.any(np.abs(xi_rel) > half + base.max_speed ** 2 / (2 * accel) + 0.25):
+        # with no traction (friction 0) the drive cannot brake at all: no finite stopping room, no tip check
+        if accel > 0 and np.any(np.abs(xi_rel) > half + base.max_speed ** 2 / (2 * accel) + 0.25):
             rec.reason = "tipped over: the base could not drive under the capture point"
             break
         if float(np.linalg.norm(v)) < 0.02 and float(np.linalg.norm(bv)) < 0.02 and np.all(np.abs(xi_rel) <= half) and t > 0.3:

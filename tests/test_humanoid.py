@@ -126,7 +126,7 @@ def test_fleet_fit_recovers_profile_and_ignores_glitches(tmp_path):
     path.write_text("\n".join(_json.dumps(r) for r in recs[:50]) + "\n")
     assert len(read_log(path)) == 50
     res = site_odds(read_log(path), "t", trials=20)
-    assert set(res["odds"]) == {"biped", "wheeled"} and "__fleet__t" not in JOBS
+    assert set(res["odds"]) == {"biped", "wheeled", "wheel-legged"} and "__fleet__t" not in JOBS
     bad = tmp_path / "bad.jsonl"
     bad.write_text("{not json}\n")
     with pytest.raises(ValueError):
@@ -295,3 +295,139 @@ def test_episode_filter_keeps_latency_timing_across_gaps_and_rejects_bad_records
     log = tmp_path / "bad.jsonl"
     log.write_text('{"episode": "a", "contacts": [{"t_s": 1, "impulse_ns": null}]}\n')
     assert main(["episodes", "--log", str(log)]) == 2
+
+
+def test_wheel_legged_climbs_what_the_wheeled_base_cannot():
+    from breakpoint.humanoid import BODIES, WHEEL_LEGGED, breaking_point
+
+    assert list(BODIES) == ["biped", "wheeled", "wheel-legged"]
+    curb = Conditions(floor_step_m=0.10)
+    assert recover_wheeled(0.0, 0.0, WheeledBase(), curb).reason.startswith("blocked")
+    assert recover_wheeled(0.0, 0.0, WHEEL_LEGGED, curb).recovered
+    assert recover_wheeled(0.0, 0.0, WHEEL_LEGGED, Conditions(floor_step_m=0.16)).reason.startswith("blocked")
+    # smaller and lighter than the wheeled base, but far steadier sideways than the biped
+    side = {n: breaking_point(-90.0, b) for n, b in BODIES.items()}
+    assert side["biped"] < side["wheel-legged"] < side["wheeled"]
+
+
+def test_action_chunking_costs_reaction_time_and_realtime_chunking_recovers_it():
+    from breakpoint.chunking import chunking_table, reaction_delay_ms
+
+    assert reaction_delay_ms(200, 50, 0.5, realtime=False) == 175  # half of the 250 ms cycle, then inference
+    assert reaction_delay_ms(400, 50, 1.0, realtime=False) == 500
+    assert reaction_delay_ms(200, 50, 0.5, realtime=True) == 75  # re-plans every inference, not every chunk
+    with pytest.raises(ValueError):
+        reaction_delay_ms(-1, 50, 0.5, False)
+    t = chunking_table(chunks_ms=(0, 400), inference_ms=50)
+    sync0, sync400, rt = t["rows"]
+    assert t["no_delay"]["front"] > sync0["worst"]["front"] > sync400["worst"]["front"]
+    assert rt["worst"]["front"] > sync400["worst"]["front"]
+    assert sync400["worst"]["side"] <= sync400["median"]["side"]
+
+
+def test_holding_a_tote_further_out_trades_rear_for_front_robustness():
+    near, far = Conditions(payload_kg=20.0, payload_reach=0.2), Conditions(payload_kg=20.0, payload_reach=0.4)
+    assert breaking_point(0.0, cond=far) < breaking_point(0.0, cond=near)  # shoved from behind: worse
+    assert breaking_point(180.0, cond=far) > breaking_point(180.0, cond=near)  # shoved from the front: better
+
+
+def test_slider_corner_stands_without_stepping_and_cli_refuses_impossible_reach():
+    """Regression: at the page's maxima (25 kg, 40 cm) the robot must stand still; past the foot the CLI says no."""
+    from breakpoint.cli import main
+
+    corner = recover(0.0, 0.0, Humanoid(), Conditions(payload_kg=25.0, payload_reach=0.4))
+    assert corner.recovered and corner.steps == 0
+    assert main(["humanoid", "--payload", "25", "--reach", "0.45", "--trials", "1"]) == 2
+
+
+def test_zero_friction_does_not_crash_the_wheeled_bodies():
+    """Regression: with no traction the tip-over threshold divided by zero (review finding)."""
+    from breakpoint.humanoid import BODIES
+
+    for name in ("wheeled", "wheel-legged"):
+        assert recover_wheeled(0.0, 0.0, BODIES[name], Conditions(friction=0.0)).recovered  # standing still is fine
+        assert not recover_wheeled(30.0, 0.0, BODIES[name], Conditions(friction=0.0)).recovered  # any shove slips
+        assert breaking_point(0.0, BODIES[name], Conditions(friction=0.0)) == 0.0
+
+
+def test_chunking_tables_cover_every_body():
+    from breakpoint.chunking import chunking_tables
+    from breakpoint.humanoid import BODIES
+
+    t = chunking_tables(chunks_ms=(0, 200), inference_ms=50)
+    assert list(t["bodies"]) == list(BODIES)
+    worst = {n: b["rows"][1]["worst"]["front"] for n, b in t["bodies"].items()}  # 200 ms chunks, worst moment
+    assert worst["wheel-legged"] > worst["biped"]  # the drive corrects late; a foot must be placed in time
+
+
+def test_fall_predictor_trades_lead_time_for_false_alarms_and_beats_chance():
+    from breakpoint.fall_predict import at_false_alarm, compare, dataset, logistic_scores, tradeoff, train_logistic
+
+    eps = dataset(episodes_per_job=12, seed=1)
+    assert any(e["fell"] for e in eps) and any(not e["fell"] for e in eps)
+    for e in eps:  # features only from before the fall: nothing recorded after the robot is down
+        assert e["t"][-1] <= e["fall_time"] + 1e-9
+    model = train_logistic(eps)
+    rows = tradeoff(eps, lambda x: logistic_scores(model, x), [0.2, 0.5, 0.8, 0.95])
+    far = [r["false_alarm_rate"] for r in rows]
+    assert far == sorted(far, reverse=True)  # a higher threshold never raises more false alarms
+    assert at_false_alarm(rows, 1.0)["catch_rate"] > 0.5
+    c = compare(episodes_per_job=10, seed=2)
+    assert set(c["budgets"]) == {"1%", "5%", "10%"}
+
+
+def test_hip_strategy_is_off_by_default_and_helps_when_on():
+    """Linear inverted pendulum plus flywheel: a torso swing shifts the centroidal moment pivot for a moment."""
+    from dataclasses import replace
+
+    base = Humanoid()
+    assert base.hip_torque == 0.0
+    hip = replace(base, hip_torque=120.0)
+    for deg in (180.0, -90.0):
+        assert breaking_point(deg, hip, iters=10) > breaking_point(deg, base, iters=10)
+    # a learned hip command of zero means "don't swing the torso": identical to no hip at all
+    a = recover(45.0, -90.0, hip, hip=lambda obs: np.zeros(2))
+    b = recover(45.0, -90.0, base)
+    assert (a.recovered, a.steps, round(a.time_s, 3)) == (b.recovered, b.steps, round(b.time_s, 3))
+    # more torque cannot beat the torso's angle limit: the swing just gets shorter
+    assert breaking_point(-90.0, replace(base, hip_torque=400.0), iters=10) <= breaking_point(-90.0, hip, iters=10) + 2
+
+
+def test_conformal_alarm_threshold_keeps_its_false_alarm_guarantee():
+    import math
+
+    from breakpoint.fall_predict import conformal_threshold
+
+    rng = np.random.default_rng(0)
+
+    def episodes(n):  # recovered episodes with random score traces; the score is the first column
+        return [{"x": rng.normal(size=(20, 1)), "fell": False} for _ in range(n)]
+
+    fn = lambda x: x[:, 0]
+    alpha, rates = 0.1, []
+    for _ in range(200):
+        th = conformal_threshold(episodes(50), fn, alpha)
+        rates.append(np.mean([np.max(fn(e["x"])) >= th for e in episodes(50)]))
+    assert np.mean(rates) <= alpha + 0.015  # marginal guarantee, averaged over calibration draws
+    assert np.mean(rates) > alpha - 0.05  # and not wildly conservative
+    assert math.isinf(conformal_threshold(episodes(5), fn, 0.01))  # too few episodes: no finite threshold
+
+
+def test_delayed_observation_shows_the_measured_state_one_latency_late():
+    from dataclasses import replace
+
+    def first_obs(robot, cond):
+        seen = []
+        recover(60.0, 180.0, robot, cond, stepper=lambda o: seen.append(o.copy()) or np.zeros(2), explain_slip=False)
+        return seen[0]
+
+    base, delayed = Humanoid(), replace(Humanoid(), delayed_obs=True)
+    # no latency: identical observations
+    assert np.allclose(first_obs(base, Conditions()), first_obs(delayed, Conditions()))
+    # with latency: the network's CoM position and velocity are the ones measured a latency ago, while the
+    # capture-point estimate and the analytic step it is given are unchanged
+    lag = Conditions(latency_s=0.1)
+    a, b = first_obs(base, lag), first_obs(delayed, lag)
+    assert np.allclose(a[4:], b[4:]) and not np.allclose(a[:4], b[:4])
+    # and the analytic controller does not read it at all
+    assert recover(60.0, 180.0, base, lag).steps == recover(60.0, 180.0, delayed, lag).steps
