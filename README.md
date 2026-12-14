@@ -421,10 +421,11 @@ a unit-test suite.
   momentum, no swing-leg dynamics). It compares designs; it does not replace whole-body simulation.
   The biped compensates latency with a Smith predictor; the wheeled base acts on the raw delayed
   measurement, which is conservative for the wheels. Its tip-over threshold is a heuristic.
-- The learned stepper reads the true current centre-of-mass position and velocity, while the analytic
-  controller reads the latency-delayed (Smith-predicted) capture-point estimate, and the imitation labels
-  come from the true state. Every learned-versus-analytic comparison here, especially with latency or a
-  corrupted estimate, gives the network that advantage; removing it means retraining on delayed inputs.
+- The published learned stepper reads the true current centre-of-mass position and velocity, while the
+  analytic controller reads the latency-delayed (Smith-predicted) capture-point estimate. Retraining with
+  the same, delayed information (`--delayed-obs`) changed little (0 / 2 job shifts against 0 / 4, still
+  fragile to a 10% estimate error), so the head start is not what the conclusions rest on; the delayed
+  observation is Python-only so far (the browser and C++ ports use the true state).
 - Push envelopes come from bisection, which assumes that surviving a shove means surviving every smaller
   one. That holds for the analytic controller in clean conditions but not for a learned stepper (the
   published one first falls at 78 N·s from the front yet survives 92) or under estimate errors; the

@@ -335,6 +335,32 @@ pressure gain of 0.8 on the capture point, which is unstable on its own, so ever
 6 N·s nudge; that row measures a design choice (a gain of exactly 1), not a robustness limit. Noise of
 ±5 cm defeats everything.
 
+### Taking away the network's head start
+
+Until now the network read the true, current centre-of-mass position and velocity, while the analytic
+controller worked from a measurement one control latency old (rolled forward by a Smith predictor). With
+`--delayed-obs` the network instead sees the centre-of-mass state as measured one latency late, the same
+information the analytic controller gets, with any estimate error applied to it as well
+(`Humanoid.delayed_obs`; the policy records the setting and the audit uses it). Retraining the published
+recipe that way (`runs/humanoid/extra/imitate_delayed`):
+
+| | True current state (published) | Delayed, measured state |
+|---|---|---|
+| Envelope front / diagonal / side / rear (N·s) | 92 / 62 / 44 / 91 | 92 / 61 / 43 / 90 |
+| Jobs: saved / lost of 750 | 0 / 4 | 0 / 2 (p = 0.5) |
+| of which teleoperated data collection (50–250 ms lag) | 0 / 0 | 0 / 1 |
+| Holes (0.5 N·s scan) | front 76.5–79, rear 30.5–36 | front 72.5–74.5 |
+| First fall, clean / 10% estimate underestimate, front | 78 / 18 | 74 / 10 |
+| First fall under ±2 cm estimate noise, front (shielded) | 22 (34) | 38 (74) |
+| Front with a 40 kg load (expert 148) | 146 | 98 |
+
+The head start was not what made the imitation work: with the analytic controller's own information it
+still matches the expert's envelope and job odds, the lag-heavy teleoperation job included. Nor was it what
+made it fragile: a 10% estimate error still takes its front first fall from 74 to 10 N·s, so that weakness
+belongs to the learned stepper, not to the comparison. The 40 kg result moved a lot (146 → 98), another
+reminder that out-of-range behaviour is the least stable thing about these policies. The comparison in the
+rest of this document still uses the published (true-state) policy; one seed each.
+
 ### Giving the policy something to learn: the hip strategy
 
 Real humanoids also balance by swinging the torso: a hip torque shifts the centroidal moment pivot (where
@@ -395,8 +421,8 @@ is enough for a protective stop or a controlled-fall behaviour (hazard H1/H6's m
 
 ## Next
 
-- Retrain the learned stepper on the delayed, estimated state the analytic controller sees (it now reads
-  the true current centre-of-mass state), then repeat every learned-versus-analytic comparison.
+- Port the delayed observation to the browser and C++ (they implement only the true-state observation) and
+  publish a delayed-observation stepper; repeat it on more seeds.
 - Repeat the accumulated, audit-driven DAgger loop on more seeds (it converged in four rounds on one), add
   adversarial training and loads past 25 kg to it, and publish the result after review.
 - Search for holes faster than a 0.5 N·s brute-force scan (a falsification search), since neither bisection

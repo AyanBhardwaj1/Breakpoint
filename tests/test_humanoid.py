@@ -411,3 +411,23 @@ def test_conformal_alarm_threshold_keeps_its_false_alarm_guarantee():
     assert np.mean(rates) <= alpha + 0.015  # marginal guarantee, averaged over calibration draws
     assert np.mean(rates) > alpha - 0.05  # and not wildly conservative
     assert math.isinf(conformal_threshold(episodes(5), fn, 0.01))  # too few episodes: no finite threshold
+
+
+def test_delayed_observation_shows_the_measured_state_one_latency_late():
+    from dataclasses import replace
+
+    def first_obs(robot, cond):
+        seen = []
+        recover(60.0, 180.0, robot, cond, stepper=lambda o: seen.append(o.copy()) or np.zeros(2), explain_slip=False)
+        return seen[0]
+
+    base, delayed = Humanoid(), replace(Humanoid(), delayed_obs=True)
+    # no latency: identical observations
+    assert np.allclose(first_obs(base, Conditions()), first_obs(delayed, Conditions()))
+    # with latency: the network's CoM position and velocity are the ones measured a latency ago, while the
+    # capture-point estimate and the analytic step it is given are unchanged
+    lag = Conditions(latency_s=0.1)
+    a, b = first_obs(base, lag), first_obs(delayed, lag)
+    assert np.allclose(a[4:], b[4:]) and not np.allclose(a[:4], b[:4])
+    # and the analytic controller does not read it at all
+    assert recover(60.0, 180.0, base, lag).steps == recover(60.0, 180.0, delayed, lag).steps

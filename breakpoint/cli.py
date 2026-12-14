@@ -461,7 +461,8 @@ def cmd_humanoid_rl(a: argparse.Namespace) -> int:
                     holes.setdefault(d, []).extend(iv for iv in h["holes"] if iv not in holes.get(d, []))
             holes = {d: iv for d, iv in holes.items() if iv}
         policy, history = imitate(episodes=a.episodes * 8, dagger_rounds=a.dagger, seed=a.seed, adv_eps=a.adv_eps,
-                                  hidden=a.hidden, focus=a.focus, holes=holes, focus_mix=a.focus_mix)
+                                  hidden=a.hidden, focus=a.focus, holes=holes, focus_mix=a.focus_mix,
+                                  delayed_obs=a.delayed_obs)
         if a.finetune:  # then PPO on reward, from the cloned policy, with little exploration noise
             print(f"PPO fine-tuning for {a.finetune} iterations")
             policy.log_std[:] = -1.6
@@ -672,6 +673,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="--mode imitate: adversarial training, adding states perturbed by up to this many m or m/s")
     hr.add_argument("--history", help="with --policy: the training history JSON to publish alongside the audit")
     hr.add_argument("--hidden", type=int, default=64, help="--mode imitate: hidden units per layer")
+    hr.add_argument("--delayed-obs", action="store_true",
+                    help="--mode imitate: the network sees the CoM state one latency late, like the analytic controller")
     hr.add_argument("--focus-holes", nargs="+",
                     help="--mode imitate with --focus: aim at the holes in these evaluation.json files (accumulated)")
     hr.add_argument("--focus-mix", action="store_true",

@@ -523,7 +523,7 @@
   document.querySelectorAll('input[name="ltest"]').forEach((c) => c.addEventListener("change", () => { refreshEnvelope(); shove(last.dir); }));
   if (window.BreakpointPolicy) {
     fetch("/assets/data/stepper_audited.json").then((r) => (r.ok ? r.json() : null)).then((w) => {
-      if (!w || w.mode === "hip") return;
+      if (!w || w.mode === "hip" || w.delayed_obs) return; // delayed-observation policies are Python-only for now
       audited = window.BreakpointPolicy.makeStepper(w);
       syncLevers();
       if (START_CTRL === "audited") {
@@ -533,7 +533,7 @@
       }
     }).catch(() => {});
     fetch("/assets/data/stepper_hardened.json").then((r) => (r.ok ? r.json() : null)).then((w) => {
-      if (!w || w.mode === "hip") return;
+      if (!w || w.mode === "hip" || w.delayed_obs) return; // delayed-observation policies are Python-only for now
       hardened = window.BreakpointPolicy.makeStepper(w);
       syncLevers();
       if (START_CTRL === "hardened") {
@@ -544,7 +544,7 @@
       }
     }).catch(() => {});
     fetch("/assets/data/stepper.json").then((r) => (r.ok ? r.json() : null)).then((w) => {
-      if (!w || w.mode === "hip") return; // a hip policy commands the torso, not the footstep
+      if (!w || w.mode === "hip" || w.delayed_obs) return; // delayed-observation policies are Python-only for now // a hip policy commands the torso, not the footstep
       learned = window.BreakpointPolicy.makeStepper(w);
       syncLevers();
       if (START_CTRL === "learned") {
