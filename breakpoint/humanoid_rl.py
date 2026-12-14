@@ -61,6 +61,7 @@ class StepPolicy:
     hidden: int = 64
     mode: str = "residual"  # "residual": correct the analytic footstep; "scratch": choose the footstep with no analytic
     # help; "hip": steps stay analytic and the policy chooses the torso swing (direction and strength)
+    delayed_obs: bool = False  # trained on the CoM state as measured one latency late (Humanoid.delayed_obs)
     actor: MLP = field(init=False)
     critic: MLP = field(init=False)
     log_std: np.ndarray = field(init=False)
@@ -101,7 +102,8 @@ class StepPolicy:
         """The actor alone (what a robot would run), for the browser lab: site/assets/policy.js."""
         return {"W": [w.tolist() for w in self.actor.W], "b": [b.tolist() for b in self.actor.b],
                 "obs_mean": self.obs_norm.mean.tolist(), "obs_var": self.obs_norm.var.tolist(), "mode": self.mode,
-                "max_residual": {"scratch": MAX_STEP_ABS, "hip": 1.0}.get(self.mode, MAX_RESIDUAL)}
+                "max_residual": {"scratch": MAX_STEP_ABS, "hip": 1.0}.get(self.mode, MAX_RESIDUAL),
+                **({"delayed_obs": True} if self.delayed_obs else {})}
 
     def save(self, path: str | Path) -> None:
         d = {f"actor_{k}": v for k, v in self.actor.state().items()}
@@ -109,13 +111,16 @@ class StepPolicy:
         d.update(log_std=self.log_std, obs_mean=self.obs_norm.mean, obs_var=self.obs_norm.var,
                  obs_count=np.array([self.obs_norm.count]), crit_mean=self.crit_norm.mean, crit_var=self.crit_norm.var,
                  crit_count=np.array([self.crit_norm.count]), hidden=np.array([self.hidden]), mode=np.array([self.mode]))
+        if self.delayed_obs:  # only written when set, so earlier policy files re-save unchanged
+            d["delayed_obs"] = np.array([1])
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         np.savez(path, **d)
 
     @classmethod
     def load(cls, path: str | Path) -> StepPolicy:
         d = np.load(path)
-        p = cls(hidden=int(d["hidden"][0]), mode=str(d["mode"][0]) if "mode" in d.files else "residual")
+        p = cls(hidden=int(d["hidden"][0]), mode=str(d["mode"][0]) if "mode" in d.files else "residual",
+                delayed_obs=bool(d["delayed_obs"][0]) if "delayed_obs" in d.files else False)
         p.actor.load({k[6:]: d[k] for k in d.files if k.startswith("actor_")})
         p.critic.load({k[7:]: d[k] for k in d.files if k.startswith("critic_")})
         p.log_std = d["log_std"]
@@ -349,6 +354,8 @@ def paired_job_odds(stepper, trials: int = 150, seed: int = 0, robot: Humanoid =
 def evaluate(policy: StepPolicy, trials: int = 150, robot: Humanoid = Humanoid(), attack: bool = True,
              hip_torque: float = 120.0) -> dict:
     """The learned policy against the analytic controller on the same body (with the hip, in "hip" mode)."""
+    if policy.delayed_obs:  # run it on the observation it was trained on (the analytic controller ignores it)
+        robot = replace(robot, delayed_obs=True)
     f = policy.deterministic()
     rob, kw = controller(policy, f, robot, hip_torque)
     slot = next(iter(kw))

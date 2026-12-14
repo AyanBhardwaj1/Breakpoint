@@ -247,3 +247,16 @@ def test_hole_scan_finds_none_for_the_analytic_controller_and_reports_intervals(
         return np.zeros(2) if not 0.54 < speed < 0.57 else -o[8:10]  # only the 40 N·s shove: step in place
     hb = hole_scan(bad, directions=("left",), step=2.0, hi=60.0)
     assert hb["left"]["holes"] == [[40.0, 40.0]] and hb["left"]["largest_survived"] >= 42, hb
+
+
+def test_delayed_observation_flag_survives_save_and_load_and_is_used_by_the_audit(tmp_path):
+    from breakpoint.humanoid_rl import StepPolicy
+
+    p = StepPolicy(seed=0, mode="scratch", delayed_obs=True)
+    p.save(tmp_path / "d.npz")
+    q = StepPolicy.load(tmp_path / "d.npz")
+    assert q.delayed_obs and q.to_json()["delayed_obs"] is True
+    plain = StepPolicy(seed=0, mode="scratch")
+    plain.save(tmp_path / "p.npz")
+    assert "delayed_obs" not in np.load(tmp_path / "p.npz").files  # earlier policy files re-save unchanged
+    assert not StepPolicy.load(tmp_path / "p.npz").delayed_obs

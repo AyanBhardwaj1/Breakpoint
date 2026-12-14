@@ -60,6 +60,10 @@ class Humanoid:
     hip_torque: float = 0.0  # N·m the hips can put on the torso
     torso_inertia: float = 5.0  # kg·m² of the upper body about the hips
     torso_max_angle: float = 0.4  # rad the torso may swing before it must stop
+    # What a learned stepper observes: False = the true current CoM state (the original, generous setting);
+    # True = the CoM state as measured, one control latency ago (what the analytic controller measures), with
+    # any estimate error applied to it too. Analytic controllers do not read it.
+    delayed_obs: bool = False
 
     @property
     def omega(self) -> float:
@@ -173,6 +177,7 @@ def recover(impulse: float, direction_deg: float, robot: Humanoid = Humanoid(), 
     planned = None
     latency_steps = _ticks(cond.latency_s)
     history: list[np.ndarray] = []
+    states: list[tuple[np.ndarray, np.ndarray]] = []  # (x, v) per tick, for a delayed learned-stepper observation
     rec = Recovery(False, 0, "", 0.0)
     max_offset = cond.friction * z  # friction cone: horizontal force <= mu * m * g
 
@@ -201,8 +206,12 @@ def recover(impulse: float, direction_deg: float, robot: Humanoid = Humanoid(), 
         # Until the delay has elapsed the controller still sees the robot standing still (pre-push state).
         seen = history[-1 - latency_steps] if len(history) > latency_steps else pre_push
         est = e_n * seen - cop_sum if latency_steps else seen
+        est_err = np.zeros(2)
         if estimate_error is not None:  # a faulty or attacked state estimate: every controller reads this one
-            est = est + np.asarray(estimate_error(est - stance), dtype=float)
+            est_err = np.asarray(estimate_error(est - stance), dtype=float)
+            est = est + est_err
+        if robot.delayed_obs:
+            states.append((x.copy(), v.copy()))
         half_w = support_half_w if double_support else robot.foot_half_width
         lo, hi = foot_box(stance, half_w)
         if planned is not None and double_support:
@@ -256,7 +265,12 @@ def recover(impulse: float, direction_deg: float, robot: Humanoid = Humanoid(), 
             # step where the (estimated) capture point will be at touchdown, given the CoP during the swing
             pred = p_swing + (est - p_swing) * math.exp(w * swing)
             step_vec = pred - stance
-            obs = np.array([x[0] - stance[0], x[1] - stance[1], v[0], v[1], est[0] - stance[0], est[1] - stance[1],
+            if robot.delayed_obs:  # the measured state, one latency late, with the same estimate error
+                xo, vo = states[-1 - latency_steps] if len(states) > latency_steps else (pre_push - bias, np.zeros(2))
+                xo = xo + est_err
+            else:
+                xo, vo = x, v
+            obs = np.array([xo[0] - stance[0], xo[1] - stance[1], vo[0], vo[1], est[0] - stance[0], est[1] - stance[1],
                             float(steps), 1.0 if double_support else 0.0, step_vec[0], step_vec[1]])
             if robot.hip_torque > 0 and not hip_decided:
                 # one torso swing per recovery (it cannot swing back in time): the analytic rule throws it

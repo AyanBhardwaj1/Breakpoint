@@ -28,6 +28,8 @@ The result is audited exactly like the RL policies: envelopes and paired job odd
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 
 from .humanoid import DIRECTIONS, JOBS, Conditions, Humanoid, breaking_point, recover
@@ -110,9 +112,11 @@ def perturbed(policy: StepPolicy, xs: np.ndarray, eps: float, rng: np.random.Gen
 
 def train(episodes: int = 600, dagger_rounds: int = 3, seed: int = 0, robot: Humanoid = Humanoid(), log=print,
           hidden: int = 64, adv_eps: float = 0.0, focus: float = 0.0, holes: dict | None = None,
-          focus_mix: bool = False) -> tuple:
+          focus_mix: bool = False, delayed_obs: bool = False) -> tuple:
     rng = np.random.default_rng(seed)
-    policy = StepPolicy(seed=seed, hidden=hidden, mode="scratch")
+    if delayed_obs:  # the network sees the CoM state one latency late, as the analytic controller does
+        robot = replace(robot, delayed_obs=True)
+    policy = StepPolicy(seed=seed, hidden=hidden, mode="scratch", delayed_obs=delayed_obs)
     xs, ys = collect(None, _shoves(rng, episodes, robot), robot)
     history = [{"round": 0, "samples": len(xs), "mse": fit(policy, xs, ys, seed=seed)}]
     log(f"  behaviour cloning: {len(xs)} expert states, mse {history[-1]['mse']:.4f}")
@@ -127,7 +131,7 @@ def train(episodes: int = 600, dagger_rounds: int = 3, seed: int = 0, robot: Hum
         xs, ys = np.concatenate([xs, nx]), np.concatenate([ys, ny])
         if adv_eps > 0:  # the same states seen through an attacker's or a bad sensor's eyes, same expert labels
             xs, ys = np.concatenate([xs, perturbed(policy, nx, adv_eps, rng)]), np.concatenate([ys, ny, ny])
-        policy = StepPolicy(seed=seed + r, hidden=hidden, mode="scratch")  # refit from scratch on the aggregated data
+        policy = StepPolicy(seed=seed + r, hidden=hidden, mode="scratch", delayed_obs=delayed_obs)  # refit on everything
         history.append({"round": r, "samples": len(xs), "mse": fit(policy, xs, ys, seed=seed + r)})
         log(f"  DAgger round {r}: {len(nx)} new states visited by the policy, {len(xs)} total, mse {history[-1]['mse']:.4f}")
     return policy, history
