@@ -310,17 +310,19 @@
     "home care": "Thresholds and stairs up to 18 cm on half the routes.",
     "teleoperated data collection": "40–250 ms of network latency on every command.",
   };
-  fetch("/assets/data/humanoid.json").then((r) => r.json()).then((d) => {
+  Promise.all([fetch("/assets/data/humanoid.json").then((r) => r.json()),
+    fetch("/assets/data/two_wheeled.json").then((r) => (r.ok ? r.json() : null)).catch(() => null)]).then(([d, two]) => {
     const tb = $("#jobs-table tbody");
     Object.entries(d.jobs).forEach(([job, row]) => {
+      const tw = two && two.jobs && two.jobs[job] ? two.jobs[job]["two-wheeled"] : null; // same sampled shifts
       const tr = document.createElement("tr");
       const cell = (txt, cls) => { const td = document.createElement("td"); td.textContent = txt; if (cls) td.className = cls; return td; };
       const fmt = (r) => (r ? `${pct.format(r.failure_rate)} (≤ ${pct.format(r.failure_rate_upper_95)})` : "–");
       const odds = (r) => cell(fmt(r), "num" + (r && r.failure_rate > 0.05 ? " bad" : ""));
-      tr.append(cell(job.charAt(0).toUpperCase() + job.slice(1)), odds(row.biped), odds(row.wheeled), odds(row["wheel-legged"]), cell(WHY[job] || ""));
+      tr.append(cell(job.charAt(0).toUpperCase() + job.slice(1)), odds(row.biped), odds(row.wheeled), odds(row["wheel-legged"]), odds(tw), cell(WHY[job] || ""));
       tb.appendChild(tr);
     });
-  }).catch(() => { $("#jobs-table tbody").innerHTML = "<tr><td colspan=5>Run python -m breakpoint humanoid to produce this table.</td></tr>"; });
+  }).catch(() => { $("#jobs-table tbody").innerHTML = "<tr><td colspan=6>Run python -m breakpoint humanoid to produce this table.</td></tr>"; });
 
   // ---------- learned stepping policy audit (from python -m breakpoint humanoid-rl) ----------
   fetch("/assets/data/rl.json").then((r) => r.json()).then((d) => {

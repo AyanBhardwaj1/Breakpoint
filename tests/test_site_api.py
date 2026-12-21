@@ -90,6 +90,7 @@ def test_committed_web_build_is_in_sync_with_sources():
                      ("runs/humanoid/levers.json", "assets/data/levers.json"),
                      ("runs/humanoid/chunking.json", "assets/data/chunking.json"),
                      ("runs/humanoid/fall_predict.json", "assets/data/fall_predict.json"),
+                     ("runs/humanoid/two_wheeled.json", "assets/data/two_wheeled.json"),
                      ("runs/episodes/teleop-demo.jsonl", "assets/data/teleop-episodes.jsonl")):
         if (ROOT / src).is_file() and (not (web / dst).is_file() or (web / dst).read_bytes() != (ROOT / src).read_bytes()):
             stale.append(dst)

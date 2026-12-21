@@ -152,6 +152,9 @@ def main(out: Path | None = None, replays: bool = True) -> int:
                                 "curve": [h["shove_scale"] for h in hist if "shove_scale" in h],
                                 "episodes_per_iteration": e.get("episodes_per_iteration")}
         (data / "rl.json").write_text(json.dumps(rl, indent=1))
+    two = ROOT / "runs" / "humanoid" / "two_wheeled.json"
+    if two.is_file():  # the two-wheeled balancer's job odds, a column beside the three shared bodies
+        shutil.copy2(two, data / "two_wheeled.json")
     levers = ROOT / "runs" / "humanoid" / "levers.json"
     if levers.is_file():
         shutil.copy2(levers, data / "levers.json")
