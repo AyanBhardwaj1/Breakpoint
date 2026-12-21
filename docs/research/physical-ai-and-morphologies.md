@@ -19,7 +19,7 @@ Balance-based controllers on 12-DoF wheel-legged robots have climbed far higher 
 [arXiv:2109.09934](https://arxiv.org/pdf/2109.09934)), so 15 cm is a conservative, learned-controller figure.
 
 **Two-wheeled self-balancing body** (`breakpoint/two_wheeled.py`, `python -m breakpoint humanoid
---two-wheeled`). A balancer has no static footprint front-to-back: its support is a few centimetres of tyre
+--two-wheeled`, and the "Two-wheeled balancer" body in the browser lab, a parity-tested port). A balancer has no static footprint front-to-back: its support is a few centimetres of tyre
 contact, so it stays up only by driving the axle under its capture point. Side to side it stands on its
 track width and cannot drive sideways. The model is the same pendulum with the centre of pressure at the
 axle (front-to-back) or anywhere across the track (side to side), an axle-speed law of 1.3 w times the
@@ -453,8 +453,8 @@ is enough for a protective stop or a controlled-fall behaviour (hazard H1/H6's m
   adversarial training and loads past 25 kg to it, and publish the result after review.
 - Search for holes faster than a 0.5 N·s brute-force scan (a falsification search), since neither bisection
   nor a coarse grid can certify a non-monotonic success set.
-- Put the two-wheeled balancer in the browser lab, the hazard log and fleet fit (it is Python-only, beside
-  the three shared bodies), and give it a learned balancing policy to audit.
+- Put the two-wheeled balancer in the hazard log, fleet fit and job table (it is in the browser lab and the
+  Python CLI, beside the three shared bodies), and give it a learned balancing policy to audit.
 - Arm motion during a task (a moving centre of mass), not just a static reach, and the lean-back a real
   controller uses to carry a load far out.
 - Chunking with the policy's own inference-time distribution (measured, not a constant).

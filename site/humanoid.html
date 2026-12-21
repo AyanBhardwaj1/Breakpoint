@@ -42,6 +42,7 @@
         <label><input type="radio" name="body" value="biped" checked> Walking biped</label>
         <label><input type="radio" name="body" value="wheeled"> Wheeled base</label>
         <label><input type="radio" name="body" value="wheel-legged"> Wheel-legged</label>
+        <label><input type="radio" name="body" value="two-wheeled"> Two-wheeled balancer</label>
       </fieldset>
       <fieldset class="seg ctrl-pick">
         <legend class="block-title">Biped controller</legend>
@@ -98,8 +99,8 @@
       <p class="verdict-word" id="h-verdict">Ready</p>
       <p class="verdict-why" id="h-why">Click around the robot, or use the side buttons, to shove it.</p>
       <h2 class="block-title">Push envelope, live</h2>
-      <svg id="h-polar" viewBox="-110 -110 220 220" role="img" aria-label="Largest survivable shove in 8 directions for the biped, the wheeled base and the wheel-legged hybrid"></svg>
-      <p class="hum-legend"><span class="k k-biped"></span>Biped <span class="k k-wheel"></span>Wheeled <span class="k k-hybrid"></span>Wheel-legged · N·s, robot faces up</p>
+      <svg id="h-polar" viewBox="-110 -110 220 220" role="img" aria-label="Largest survivable shove in 8 directions for the biped, the wheeled base, the wheel-legged hybrid and the two-wheeled balancer"></svg>
+      <p class="hum-legend"><span class="k k-biped"></span>Biped <span class="k k-wheel"></span>Wheeled <span class="k k-hybrid"></span>Wheel-legged <span class="k k-two"></span>Two-wheeled · N·s, robot faces up</p>
       <dl class="metrics" id="h-env"></dl>
     </section>
   </div>
@@ -182,7 +183,7 @@
       <p>The centre of mass moves like an inverted pendulum over the centre of pressure p: <code>x″ = ω²(x − p)</code>, with <code>ω = √(g / z₀)</code>. Its capture point <code>ξ = x + ẋ/ω</code> is where the robot must put its centre of pressure to come to rest, and it runs away from p: <code>ξ′ = ω(ξ − p)</code>.</p>
       <p>Ankles first: the centre of pressure goes to the point of the support nearest ξ, capped by ankle torque and by friction (<code>|x − p| ≤ μz</code>). If ξ leaves the support, the robot steps where ξ will be at touchdown, capped by leg reach, lateral reach and swing time; while one foot swings, only the other carries weight, which is why side shoves are hardest. More than 3 steps, or a slip, is a fall.</p>
       <p>Latency: the controller measures ξ late, but it knows the centre of pressure it has commanded since, so it rolls the measurement forward (a Smith predictor). What lag costs is the time a shove goes unseen, about a factor <code>e^(−ωL)</code> on the largest survivable shove.</p>
-      <p>The wheeled base has a big footprint and no steps: it drives under the capture point with bounded acceleration and speed, and traction falls with friction. It tips over if ξ escapes faster than it can follow, and is blocked by anything taller than a threshold. The wheel-legged hybrid works the same way with a smaller, lighter body and a quicker drive, and its legs lift it onto steps up to 15 cm.</p>
+      <p>The wheeled base has a big footprint and no steps: it drives under the capture point with bounded acceleration and speed, and traction falls with friction. It tips over if ξ escapes faster than it can follow, and is blocked by anything taller than a threshold. The wheel-legged hybrid works the same way with a smaller, lighter body and a quicker drive, and its legs lift it onto steps up to 15 cm. The two-wheeled balancer has no footprint front-to-back at all: it stays up only by driving its axle under ξ (seen one reaction delay late), so its limit is how hard the motors can accelerate; side to side it stands on its track and cannot drive, so a side shove is caught only if ξ stays between the wheels (<code>breakpoint/two_wheeled.py</code>).</p>
     </div>
   </section>
 </main>

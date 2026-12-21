@@ -70,7 +70,15 @@
     k = Math.max(0, k);
     const t = res.com.length ? res.com[Math.min(k, res.com.length - 1)][0] : 0;
     const wheeled = onWheels();
-    if (wheeled) {
+    if (bodyKind() === "two-wheeled") { // an axle with a wheel either side; it rolls front-to-back only
+      const T = H.TWO_WHEELED;
+      const b = res.footsteps.length ? res.footsteps[Math.max(0, Math.min(k, res.footsteps.length - 1))] : [0, 0, 0];
+      const [cx, cy] = toScreen(b[1], 0, origin);
+      const hw = T.track_half_width * SCALE, wr = Math.max(9, 0.12 * SCALE);
+      ctx.strokeStyle = COLORS.base; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(cx - hw, cy); ctx.lineTo(cx + hw, cy); ctx.stroke();
+      ctx.fillStyle = COLORS.wheel;
+      for (const sx of [-1, 1]) ctx.fillRect(cx + sx * hw - 6, cy - wr, 12, 2 * wr);
+    } else if (wheeled) {
       const W = bodyKind() === "wheel-legged" ? H.WHEEL_LEGGED : H.WHEELED;
       const b = res.footsteps.length ? res.footsteps[Math.max(0, Math.min(k, res.footsteps.length - 1))] : [0, 0, 0];
       const [cx, cy] = toScreen(b[1], b[2], origin);
@@ -190,7 +198,7 @@
   function describe(r, dir, imp) {
     const gap = (d) => Math.abs(((dir - d + 540) % 360) - 180);
     const side = Object.entries(H.DIRECTIONS).reduce((best, e) => (gap(e[1]) < gap(best[1]) ? e : best))[0];
-    if (r.recovered) return [r.steps ? `Saved in ${r.steps} step${r.steps > 1 ? "s" : ""}` : "Held", `${n0.format(imp)} N·s from the ${side}: ${onWheels() ? "the base drove under the capture point" : r.steps ? "it stepped where the capture point was heading" : "ankles alone kept the capture point inside the support"}.`];
+    if (r.recovered) return [r.steps ? `Saved in ${r.steps} step${r.steps > 1 ? "s" : ""}` : "Held", `${n0.format(imp)} N·s from the ${side}: ${bodyKind() === "two-wheeled" ? "it drove its axle under the capture point" : onWheels() ? "the base drove under the capture point" : r.steps ? "it stepped where the capture point was heading" : "ankles alone kept the capture point inside the support"}.`];
     const reason = r.reason.charAt(0).toUpperCase() + r.reason.slice(1);
     return [r.reason.startsWith("blocked") ? "Blocked" : "Fell", `${n0.format(imp)} N·s from the ${side}. ${reason}.`];
   }
@@ -236,10 +244,10 @@
 
   // ---------- live envelopes ----------
   let envTimer = null;
-  function polar(biped, wheel, hybrid) {
+  function polar(biped, wheel, hybrid, two) {
     const svg = $("#h-polar");
     const order = ["front", "front-right", "right", "rear-right", "rear", "rear-left", "left", "front-left"];
-    const max = Math.max(60, ...Object.values(biped), ...Object.values(wheel), ...Object.values(hybrid));
+    const max = Math.max(60, ...Object.values(biped), ...Object.values(wheel), ...Object.values(hybrid), ...Object.values(two));
     const R = 88;
     const pt = (name, v) => { const a = H.DIRECTIONS[name] * Math.PI / 180; const r = R * Math.min(1, v / max); return `${(Math.sin(a) * r).toFixed(1)},${(Math.cos(a) * r).toFixed(1)}`; };
     let out = "";
@@ -251,12 +259,13 @@
     out += `<text class="lbl" x="${(R * 0.5 * 0.71 + 3).toFixed(1)}" y="${(-R * 0.5 * 0.71).toFixed(1)}">${n0.format(max / 2)}</text><text class="lbl" x="${(R * 0.71 + 3).toFixed(1)}" y="${(-R * 0.71).toFixed(1)}">${n0.format(max)}</text>`;
     out += `<polygon class="wheel" points="${order.map((n) => pt(n, wheel[n])).join(" ")}"></polygon>`;
     out += `<polygon class="hybrid" points="${order.map((n) => pt(n, hybrid[n])).join(" ")}"></polygon>`;
+    out += `<polygon class="two" points="${order.map((n) => pt(n, two[n])).join(" ")}"></polygon>`;
     out += `<polygon class="biped" points="${order.map((n) => pt(n, biped[n])).join(" ")}"></polygon>`;
     svg.innerHTML = out;
     const dl = $("#h-env"); dl.replaceChildren();
     for (const [k, label] of [["front", "From the front"], ["rear", "From the rear"], ["left", "From the left"], ["right", "From the right"]]) {
       const dt = document.createElement("dt"); dt.textContent = label;
-      const dd = document.createElement("dd"); dd.textContent = `${n0.format(biped[k])} / ${n0.format(wheel[k])} / ${n0.format(hybrid[k])} N·s`;
+      const dd = document.createElement("dd"); dd.textContent = `${n0.format(biped[k])} / ${n0.format(wheel[k])} / ${n0.format(hybrid[k])} / ${n0.format(two[k])} N·s`;
       dl.append(dt, dd);
     }
   }
@@ -290,7 +299,7 @@
 
   function refreshEnvelope() {
     clearTimeout(envTimer);
-    envTimer = setTimeout(() => { polar(H.envelope(biped(), cond(), 9), H.envelope("wheeled", cond(), 9), H.envelope("wheel-legged", cond(), 9)); drawCapMap(); }, 60);
+    envTimer = setTimeout(() => { polar(H.envelope(biped(), cond(), 9), H.envelope("wheeled", cond(), 9), H.envelope("wheel-legged", cond(), 9), H.envelope("two-wheeled", cond(), 9)); drawCapMap(); }, 60);
   }
 
   // ---------- jobs table (from the Python run) ----------
@@ -605,7 +614,7 @@
       }
     });
     const b = q.get("body");
-    if (b === "wheeled" || b === "wheel-legged") document.querySelector(`input[name="body"][value="${b}"]`).checked = true;
+    if (b === "wheeled" || b === "wheel-legged" || b === "two-wheeled") document.querySelector(`input[name="body"][value="${b}"]`).checked = true;
     const on = (q.get("levers") || "").split(",");
     document.querySelectorAll('input[name="lever"]').forEach((c) => { c.checked = on.includes(c.value); });
     const d = Number(q.get("dir"));

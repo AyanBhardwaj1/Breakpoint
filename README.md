@@ -59,7 +59,7 @@ and the browser lab at `/humanoid`):
   like the wheeled base, with a smaller, lighter body and a quicker drive, and its legs lift it onto
   steps up to 15 cm. It holds 95 N·s from the front and 91 from the side, and in this model it finishes
   every job except home-care routes with stairs over 15 cm. A two-wheeled self-balancing body
-  (`humanoid --two-wheeled`, Python only) balances by driving its axle under the capture point: smallest
+  (`humanoid --two-wheeled`, and a body option in the browser lab) balances by driving its axle under the capture point: smallest
   envelope of the four (48 / 37 N·s front / side) and the most sensitive to lag (19 N·s front at 200 ms),
   yet close to the biped on most jobs, and blocked by home-care stairs on 35% of routes.
 - **Learning to step** (`python -m breakpoint humanoid-rl --mode imitate|scratch|residual|hip`). PPO in

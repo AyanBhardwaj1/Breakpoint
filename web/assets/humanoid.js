@@ -16,6 +16,9 @@
     max_accel: 2.5, max_speed: 1.5, reaction_s: 0.05, max_step_up: 0.025 };
   const WHEEL_LEGGED = Object.assign({}, WHEELED, { kind: "wheel-legged", mass_kg: 60, com_height: 0.85, half_length: 0.20,
     half_width: 0.18, max_accel: 4.0, max_speed: 2.5, reaction_s: 0.04, max_step_up: 0.15 }); // humanoid.py WHEEL_LEGGED
+  // a two-wheeled self-balancer (breakpoint/two_wheeled.py TwoWheeled): no static footprint front-to-back
+  const TWO_WHEELED = { kind: "two-wheeled", mass_kg: 45, com_height: 0.90, track_half_width: 0.25, contact_half_length: 0.02,
+    max_accel: 4.0, max_speed: 3.0, reaction_s: 0.03, max_lean: 0.35, max_step_up: 0.05, gain: 1.3 };
   const CONDITIONS = { payload_kg: 0, payload_reach: 0.35, payload_height: 1.05, friction: 0.8, latency_s: 0,
     actuator_strength: 1, floor_slope_deg: 0, floor_step_m: 0 };
 
@@ -209,6 +212,48 @@
     return result(ok, 0, ok ? "came to rest" : "still moving at the end of the horizon", t, rec);
   }
 
+  // Mirrors breakpoint/two_wheeled.py recover_two_wheeled: drive the axle under the capture point.
+  function recoverTwoWheeled(impulse, dirDeg, body, cond, record, horizon) {
+    body = Object.assign({}, TWO_WHEELED, body); cond = Object.assign({}, CONDITIONS, cond); horizon = horizon || 5;
+    const rec = record ? { com: [], capture: [], footsteps: [] } : null;
+    if (cond.floor_step_m > body.max_step_up) return result(false, 0, `blocked: a ${Math.round(cond.floor_step_m * 100)} cm step is taller than it can climb`, 0, rec);
+    const m = body.mass_kg + cond.payload_kg;
+    const z = (body.mass_kg * body.com_height + cond.payload_kg * cond.payload_height) / m;
+    const w = Math.sqrt(G / z);
+    const slopeAcc = G * Math.sin(cond.floor_slope_deg * Math.PI / 180);
+    const accel = Math.max(0, body.max_accel * Math.max(cond.actuator_strength, 0.05) * Math.min(1, 2 * cond.friction) - Math.abs(slopeAcc));
+    const biasX = slopeAcc / (w * w);
+    const a0 = dirDeg * Math.PI / 180;
+    let x = -biasX, y = 0, vx = (impulse / m) * Math.cos(a0), vy = (impulse / m) * Math.sin(a0), b = 0, bv = 0;
+    const hx = body.contact_half_length, hy = body.track_half_width;
+    const delay = ticks(cond.latency_s + body.reaction_s), lean = z * Math.tan(body.max_lean);
+    const hist = [];
+    let t = 0, i = 0;
+    while (t < horizon) {
+      const xix = x + vx / w + biasX, xiy = y + vy / w;
+      hist.push(xix - b);
+      const seen = hist.length > delay ? hist[hist.length - 1 - delay] : 0;
+      const px = clamp(xix, b - hx, b + hx), py = clamp(xiy, -hy, hy);
+      const dn = norm(x - px, y - py);
+      if (dn > cond.friction * z) return result(false, 0, `slipped: needed friction ${(dn / z).toFixed(2)} > ${cond.friction.toFixed(2)}`, t, rec);
+      const desired = clamp(body.gain * w * seen, -body.max_speed, body.max_speed);
+      bv += clamp(desired - bv, -accel * DT, accel * DT);
+      b += bv * DT;
+      vx += (w * w * (x - px) + slopeAcc) * DT; vy += w * w * (y - py) * DT;
+      x += vx * DT; y += vy * DT; t += DT; i += 1;
+      if (rec && i % 10 === 0) {
+        rec.com.push([+t.toFixed(3), +x.toFixed(4), +y.toFixed(4)]);
+        rec.capture.push([+t.toFixed(3), +xix.toFixed(4), +xiy.toFixed(4)]);
+        rec.footsteps.push([+t.toFixed(3), +b.toFixed(4), 0, 2]);
+      }
+      if (Math.abs(y) > hy) return result(false, 0, "tipped over sideways: the centre of mass passed a wheel", t, rec);
+      if (Math.abs(x - b) > lean) return result(false, 0, "fell: leaned further than the drive could catch", t, rec);
+      const ex = x + vx / w + biasX - b, ey = y + vy / w;
+      if (t > 0.3 && norm(vx, vy) < 0.02 && Math.abs(bv) < 0.02 && Math.abs(ex) <= hx + 0.005 && Math.abs(ey) <= hy + 0.005) return result(true, 0, "came to rest", t, rec);
+    }
+    return result(false, 0, "still moving at the end of the horizon", t, rec);
+  }
+
   // `body` is "biped", "wheeled", or { kind: "biped" | "wheeled", ...robot overrides } (e.g. a design lever).
   const kindOf = (body) => (typeof body === "string" ? body : body.kind);
   const overridesOf = (body) => (typeof body === "string" ? {} : body);
@@ -216,6 +261,7 @@
     const kind = kindOf(body);
     if (kind === "wheeled") return recoverWheeled(impulse, dirDeg, overridesOf(body), cond, record);
     if (kind === "wheel-legged") return recoverWheeled(impulse, dirDeg, Object.assign({}, WHEEL_LEGGED, overridesOf(body)), cond, record);
+    if (kind === "two-wheeled") return recoverTwoWheeled(impulse, dirDeg, overridesOf(body), cond, record);
     return recoverBiped(impulse, dirDeg, overridesOf(body), cond, record);
   }
 
@@ -239,7 +285,7 @@
   // Row 0 = +vMax forward, column 0 = +vMax toward the robot's left (mirrors capturability_map in Python).
   function capturabilityMap(body, cond, n, vMax) {
     n = n || 41; vMax = vMax || 2;
-    const base = { wheeled: WHEELED, "wheel-legged": WHEEL_LEGGED }[kindOf(body)] || BIPED;
+    const base = { wheeled: WHEELED, "wheel-legged": WHEEL_LEGGED, "two-wheeled": TWO_WHEELED }[kindOf(body)] || BIPED;
     const robot = Object.assign({}, base, overridesOf(body));
     const m = robot.mass_kg + Object.assign({}, CONDITIONS, cond).payload_kg;
     const grid = [];
@@ -257,6 +303,6 @@
     return grid;
   }
 
-  const api = { capturabilityMap, DIRECTIONS, BIPED, WHEELED, WHEEL_LEGGED, CONDITIONS, recover, recoverBiped, recoverWheeled, breakingPoint, envelope, effective };
+  const api = { capturabilityMap, DIRECTIONS, BIPED, WHEELED, WHEEL_LEGGED, TWO_WHEELED, CONDITIONS, recover, recoverBiped, recoverWheeled, recoverTwoWheeled, breakingPoint, envelope, effective };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.Humanoid = api;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -184,3 +184,18 @@ def test_js_attack_and_shield_match_python():
     assert np.allclose(adv_js, [adversarial_stepper(pol, 0.02)(x) for x in o], atol=1e-9)
     assert np.allclose(sh_js, [shielded(pol.deterministic(), 0.1)(x) for x in o], atol=1e-12)
     assert np.allclose(both_js, [shielded(adversarial_stepper(pol, 0.05), 0.1)(x) for x in o], atol=1e-9)
+
+
+def test_js_two_wheeled_matches_python():
+    from breakpoint.two_wheeled import recover_two_wheeled
+
+    cases = [(0.0, 0.0, {}), (30.0, 180.0, {}), (47.0, 180.0, {}), (52.0, 0.0, {}), (36.0, -90.0, {}),
+             (39.0, 90.0, {}), (40.0, -135.0, {"latency_s": 0.1}), (20.0, 180.0, {"floor_slope_deg": -5.0}),
+             (35.0, 180.0, {"payload_kg": 20.0, "friction": 0.4}), (10.0, 0.0, {"floor_step_m": 0.08}),
+             (25.0, 30.0, {"latency_s": 0.2, "actuator_strength": 0.8}), (60.0, 180.0, {"friction": 0.15})]
+    calls = ",".join(f'H.recover("two-wheeled", {j}, {d}, {json.dumps(c)}, false)' for j, d, c in cases)
+    js = run_js(f"[{calls}]")
+    for (imp, deg, c), got in zip(cases, js):
+        py = recover_two_wheeled(imp, deg, cond=Conditions(**c))
+        assert got["recovered"] == py.recovered and got["reason"] == py.reason, (imp, deg, c, got, py.reason)
+        assert abs(got["time_s"] - py.time_s) < 0.003, (imp, deg, c)
