@@ -28,12 +28,13 @@
     hip: () => ({ hip_torque: 120 }), // pendulum plus flywheel: a torso swing shifts the centroidal moment pivot
   };
   // the learned residual stepping policy (python -m breakpoint humanoid-rl), loaded from stepper.json
-  let learned = null, hardened = null, audited = null; // published; adversarially trained; audit-trained (4 rounds)
+  // published; adversarially trained; audit-trained (4 rounds); trained on delayed observations
+  const NET = { learned: null, hardened: null, audited: null, delayed: null };
   // read once at start-up: the URL is rewritten as soon as anything moves, before the policies have loaded
   const START_Q = new URLSearchParams(location.search);
   const START_CTRL = START_Q.get("ctrl"), START_LTEST = (START_Q.get("ltest") || "").split(",");
   const ctrlValue = () => (document.querySelector('input[name="ctrl"]:checked') || {}).value;
-  const NETS = () => ({ learned, hardened, audited });
+  const NETS = () => NET;
   const useLearned = () => !!NETS()[ctrlValue()];
   function biped() {
     const on = [...document.querySelectorAll('input[name="lever"]:checked')].map((i) => i.value);
@@ -45,6 +46,7 @@
       let s = t.has("attack") ? P.adversarialStepper(net, 0.02) : net; // humanoid_rl.adversarial_stepper
       if (t.has("shield")) s = P.shielded(s, r, 0.10); // humanoid_rl.shielded: Simplex-style runtime assurance
       r.stepper = s;
+      r.delayed_obs = !!net.delayed; // it sees the CoM state one latency late, as it was trained
     }
     return r;
   }
@@ -533,39 +535,22 @@
   document.querySelectorAll('input[name="ctrl"]').forEach((c) => c.addEventListener("change", () => { syncLevers(); refreshEnvelope(); shove(last.dir); }));
   document.querySelectorAll('input[name="ltest"]').forEach((c) => c.addEventListener("change", () => { refreshEnvelope(); shove(last.dir); }));
   if (window.BreakpointPolicy) {
-    fetch("/assets/data/stepper_audited.json").then((r) => (r.ok ? r.json() : null)).then((w) => {
-      if (!w || w.mode === "hip" || w.delayed_obs) return; // delayed-observation policies are Python-only for now
-      audited = window.BreakpointPolicy.makeStepper(w);
-      syncLevers();
-      if (START_CTRL === "audited") {
-        document.querySelector('input[name="ctrl"][value="audited"]').checked = true;
-        document.querySelectorAll('input[name="ltest"]').forEach((c) => { c.checked = START_LTEST.includes(c.value); });
-        syncLevers(); refreshEnvelope(); shove(last.dir);
-      }
-    }).catch(() => {});
-    fetch("/assets/data/stepper_hardened.json").then((r) => (r.ok ? r.json() : null)).then((w) => {
-      if (!w || w.mode === "hip" || w.delayed_obs) return; // delayed-observation policies are Python-only for now
-      hardened = window.BreakpointPolicy.makeStepper(w);
-      syncLevers();
-      if (START_CTRL === "hardened") {
-        document.querySelector('input[name="ctrl"][value="hardened"]').checked = true;
-        const lt = START_LTEST;
-        document.querySelectorAll('input[name="ltest"]').forEach((c) => { c.checked = lt.includes(c.value); });
-        syncLevers(); refreshEnvelope(); shove(last.dir);
-      }
-    }).catch(() => {});
-    fetch("/assets/data/stepper.json").then((r) => (r.ok ? r.json() : null)).then((w) => {
-      if (!w || w.mode === "hip" || w.delayed_obs) return; // delayed-observation policies are Python-only for now // a hip policy commands the torso, not the footstep
-      learned = window.BreakpointPolicy.makeStepper(w);
-      syncLevers();
-      if (START_CTRL === "learned") {
-        document.querySelector('input[name="ctrl"][value="learned"]').checked = true;
-        const lt = START_LTEST;
-        document.querySelectorAll('input[name="ltest"]').forEach((c) => { c.checked = lt.includes(c.value); });
+    // one loader per learned stepper; a policy trained on delayed observations is run on them (humanoid.js delayed_obs)
+    const FILES = { learned: "stepper.json", hardened: "stepper_hardened.json", audited: "stepper_audited.json", delayed: "stepper_delayed.json" };
+    for (const [name, file] of Object.entries(FILES)) {
+      fetch(`/assets/data/${file}`).then((r) => (r.ok ? r.json() : null)).then((w) => {
+        if (!w || w.mode === "hip") return; // a hip policy commands the torso, not the footstep
+        const net = window.BreakpointPolicy.makeStepper(w);
+        net.delayed = !!w.delayed_obs;
+        NET[name] = net;
         syncLevers();
-        refreshEnvelope(); shove(last.dir);
-      }
-    }).catch(() => {});
+        if (START_CTRL === name) {
+          document.querySelector(`input[name="ctrl"][value="${name}"]`).checked = true;
+          document.querySelectorAll('input[name="ltest"]').forEach((c) => { c.checked = START_LTEST.includes(c.value); });
+          syncLevers(); refreshEnvelope(); shove(last.dir);
+        }
+      }).catch(() => {});
+    }
   }
   document.querySelectorAll('input[name="body"]').forEach((r) => r.addEventListener("change", () => { syncLevers(); shove(last.dir); drawCapMap(); }));
   document.querySelectorAll('input[name="lever"]').forEach((c) => c.addEventListener("change", () => { refreshEnvelope(); shove(last.dir); }));

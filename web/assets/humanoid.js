@@ -11,7 +11,8 @@
   const BIPED = { kind: "biped", mass_kg: 72, com_height: 0.95, foot_half_length: 0.11, foot_half_width: 0.05,
     stance_half_width: 0.11, max_step: 0.55, max_lateral_step: 0.40, min_swing: 0.32, max_steps: 3,
     max_step_up: 0.18, ankle_torque: 150, swing_load_factor: 0.6,
-    hip_torque: 0, torso_inertia: 5.0, torso_max_angle: 0.4 }; // hip strategy off by default (humanoid.py)
+    hip_torque: 0, torso_inertia: 5.0, torso_max_angle: 0.4, // hip strategy off by default (humanoid.py)
+    delayed_obs: false }; // a learned stepper sees the true current CoM state unless set
   const WHEELED = { kind: "wheeled", mass_kg: 90, com_height: 1.0, half_length: 0.30, half_width: 0.24,
     max_accel: 2.5, max_speed: 1.5, reaction_s: 0.05, max_step_up: 0.025 };
   const WHEEL_LEGGED = Object.assign({}, WHEELED, { kind: "wheel-legged", mass_kg: 60, com_height: 0.85, half_length: 0.20,
@@ -55,6 +56,7 @@
     let t = 0, steps = 0, dbl = true, swingUntil = -1, planned = null;
     const lat = ticks(cond.latency_s);
     const hist = [];
+    const st = []; // [x, y, vx, vy] per tick, for a learned stepper that sees the CoM state one latency late
     const maxOff = cond.friction * z;
     const hx = Math.min(robot.foot_half_length, copReach);
     // Smith predictor (see humanoid.py): roll the late measurement forward with the CoP commanded since.
@@ -72,6 +74,7 @@
       hist.push([xix, xiy]);
       const seen = hist.length > lat ? hist[hist.length - 1 - lat] : prePush; // stale view is the pre-push state
       const estX = lat ? eN * seen[0] - sumX : seen[0], estY = lat ? eN * seen[1] - sumY : seen[1];
+      if (robot.delayed_obs) st.push([x, y, vx, vy]);
       const hw = dbl ? supportHalfW : robot.foot_half_width;
       const lox = sx - hx, hix = sx + hx, loy = sy - hw, hiy = sy + hw;
       let bx0 = lox, bx1 = hix, by0 = loy, by1 = hiy;
@@ -119,7 +122,9 @@
         }
         const e = Math.exp(w * swing);
         let dx = qx + (estX - qx) * e - sx, dy = qy + (estY - qy) * e - sy;
-        const obs = [x - sx, y - sy, vx, vy, estX - sx, estY - sy, steps, dbl ? 1 : 0, dx, dy];
+        // delayed_obs (humanoid.py Humanoid.delayed_obs): the measured state, one latency late
+        const [ox, oy, ovx, ovy] = robot.delayed_obs ? (st.length > lat ? st[st.length - 1 - lat] : [offset, 0, 0, 0]) : [x, y, vx, vy];
+        const obs = [ox - sx, oy - sy, ovx, ovy, estX - sx, estY - sy, steps, dbl ? 1 : 0, dx, dy];
         if (robot.hip_torque > 0 && !hipDecided) { // the analytic rule throws the torso toward the capture point
           hipDecided = true;
           const ex = estX - px, ey = estY - py, en = Math.hypot(ex, ey) + 1e-12;

@@ -385,7 +385,8 @@ still matches the expert's envelope and job odds, the lag-heavy teleoperation jo
 made it fragile: a 10% estimate error still takes its front first fall from 74 to 10 N·s, so that weakness
 belongs to the learned stepper, not to the comparison. The 40 kg result moved a lot (146 → 98), another
 reminder that out-of-range behaviour is the least stable thing about these policies. The comparison in the
-rest of this document still uses the published (true-state) policy; one seed each.
+rest of this document still uses the published (true-state) policy; one seed each. The delayed-input
+policy runs in the browser lab too ("Learned, delayed inputs"), parity-tested against Python.
 
 ### Giving the policy something to learn: the hip strategy
 
@@ -447,8 +448,8 @@ is enough for a protective stop or a controlled-fall behaviour (hazard H1/H6's m
 
 ## Next
 
-- Port the delayed observation to the browser and C++ (they implement only the true-state observation) and
-  publish a delayed-observation stepper; repeat it on more seeds.
+- Repeat the delayed-observation stepper on more seeds, and with the audit-driven DAgger loop, before
+  making it the published one (it runs in the browser lab as "Learned, delayed inputs").
 - Repeat the accumulated, audit-driven DAgger loop on more seeds (it converged in four rounds on one), add
   adversarial training and loads past 25 kg to it, and publish the result after review.
 - Search for holes faster than a 0.5 N·s brute-force scan (a falsification search), since neither bisection

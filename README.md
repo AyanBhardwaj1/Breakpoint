@@ -427,7 +427,8 @@ a unit-test suite.
   analytic controller reads the latency-delayed (Smith-predicted) capture-point estimate. Retraining with
   the same, delayed information (`--delayed-obs`) changed little (0 / 2 job shifts against 0 / 4, still
   fragile to a 10% estimate error), so the head start is not what the conclusions rest on; the delayed
-  observation is Python-only so far (the browser and C++ ports use the true state).
+  observation also runs in the browser lab ("Learned, delayed inputs"; the C++ port runs only the
+  network's forward pass, which does not depend on it).
 - Push envelopes come from bisection, which assumes that surviving a shove means surviving every smaller
   one. That holds for the analytic controller in clean conditions but not for a learned stepper (the
   published one first falls at 78 N·s from the front yet survives 92) or under estimate errors; the

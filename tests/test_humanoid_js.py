@@ -199,3 +199,34 @@ def test_js_two_wheeled_matches_python():
         py = recover_two_wheeled(imp, deg, cond=Conditions(**c))
         assert got["recovered"] == py.recovered and got["reason"] == py.reason, (imp, deg, c, got, py.reason)
         assert abs(got["time_s"] - py.time_s) < 0.003, (imp, deg, c)
+
+
+def test_js_delayed_observation_matches_python():
+    from dataclasses import replace
+
+    import numpy as np
+
+    from breakpoint.humanoid_rl import StepPolicy
+
+    pol = StepPolicy(seed=11, hidden=16, mode="scratch", delayed_obs=True)
+    rng = np.random.default_rng(5)
+    pol.obs_norm.update(rng.standard_normal((40, 10)) * 0.3)
+    pol.actor.W[-1] *= 20
+    pjs = Path(__file__).resolve().parent.parent / "site" / "assets" / "policy.js"
+    robot = replace(Humanoid(), delayed_obs=True)
+    cases = [(45.0, -90.0, {"latency_s": 0.1}), (70.0, 180.0, {"latency_s": 0.05}), (60.0, 0.0, {"latency_s": 0.15}),
+             (50.0, 135.0, {"latency_s": 0.08, "payload_kg": 10.0}), (55.0, 180.0, {})]
+    stepper_js = f"P.makeStepper({json.dumps(pol.to_json())})"
+    calls = ",".join(f"H.recover({{kind: 'biped', delayed_obs: true, stepper: S}}, {j}, {d}, {json.dumps(c)}, false)"
+                     for j, d, c in cases)
+    expr = (f"const H = require({json.dumps(str(JS))}); const P = require({json.dumps(str(pjs))});"
+            f" const S = {stepper_js}; console.log(JSON.stringify([{calls}]));")
+    got = json.loads(subprocess.run([shutil.which("node"), "-e", expr], capture_output=True, text=True, timeout=60,
+                                    check=True).stdout)
+    differs = 0
+    for (imp, deg, c), g in zip(cases, got):
+        py = recover(imp, deg, robot, Conditions(**c), stepper=pol.deterministic(), explain_slip=False)
+        true_state = recover(imp, deg, Humanoid(), Conditions(**c), stepper=pol.deterministic(), explain_slip=False)
+        assert g["recovered"] == py.recovered and g["steps"] == py.steps and abs(g["time_s"] - py.time_s) < 0.003, (imp, deg, c)
+        differs += (py.steps, round(py.time_s, 3)) != (true_state.steps, round(true_state.time_s, 3))
+    assert differs > 0  # the cases do exercise the delayed observation
