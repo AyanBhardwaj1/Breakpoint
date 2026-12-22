@@ -52,9 +52,9 @@ originals before quoting it**. Items marked *(unverified)* came from a single ag
 
 | Team | What the postings ask for | Where Breakpoint shows it |
 |---|---|---|
-| Controls / motion control and planning | Whole-body control (OSC, QP, MPC), state estimation, real-time C++ and Python, RL in sim deployed to hardware | `breakpoint/humanoid.py` (capture-point push recovery), `/humanoid` lab |
+| Controls / motion control and planning | Whole-body control (OSC, QP, MPC), state estimation, real-time C++ and Python, RL in sim deployed to hardware | `breakpoint/humanoid.py` (capture-point push recovery for a biped, a wheeled base and a wheel-legged hybrid), `cpp/capture_point.hpp` (all three, allocation-free), `/humanoid` lab |
 | Simulation | MuJoCo (the most-cited simulator), Isaac Sim/Lab, contact models, domain randomization, MJCF/URDF | `world.py`, `env.py`, the scenario schema |
-| Robot learning / foundation models | RL, imitation learning, VLAs, transformers | numpy PPO, hardening loop, honest training results |
+| Robot learning / foundation models | RL, imitation learning, VLAs, transformers | numpy PPO, hardening loop, honest training results; `breakpoint/chunking.py`: what a VLA's open-loop action chunks cost in push recovery, synchronous vs real-time chunking |
 | ML systems / ML Ops | Profiling, quantizing, distilling RL and VLA policies for onboard compute; ONNX, TensorRT | `quantize.py`: INT8 is 3.6× smaller with no readiness loss |
 | Perception | Detection, SLAM, sensor fusion, ROS 2, edge GPUs | photo-to-scenario, sensor-noise axis |
 | Embedded / firmware | Motor control (FOC), EtherCAT, CAN, embedded Linux | latency and actuator-strength axes; C++17 controller and real-time loop benchmark |
@@ -98,6 +98,8 @@ deep dive on past robotics projects, and 4–5 technical rounds for full-time ro
 2. **The product question (60 s).**
    - Shove from the side: the biped holds only 44 N·s, half its front limit, because the stepping leg
      cannot cross the loaded one. Switch to the wheeled base: 120 N·s from the side, 137 from the front.
+     Then the wheel-legged hybrid: raise the curb to 12 cm and only it, of the two wheeled bodies, keeps
+     going.
    - Raise the curb slider to 10 cm and it is blocked.
    - Scroll to “Legs or wheels, by job”. Home care: wheeled fails 45%, biped 0%. Trailer
      unloading: wheeled fails 25% (blocked), biped 17% (heavy cases on ramps).
@@ -134,8 +136,8 @@ deep dive on past robotics projects, and 4–5 technical rounds for full-time ro
   run moved the score by 0.7. Report scores with their spread.
 - **Not a model of Apollo:** the 72 kg, 0.95 m robot is generic. Its numbers compare designs; they do not
   certify a product.
-- **Process:** I built this with an AI coding agent, which the DevEx intern posting asks about. Six
-  independent code reviews found 48 issues. The worst were mirrored push directions, caught after the
+- **Process:** I built this with an AI coding agent, which the DevEx intern posting asks about. Eight
+  independent code reviews found 62 issues. The worst were mirrored push directions, caught after the
   results were published (fixed, migrated, and pinned by a physical regression test), and a swing foot
   that still held weight, which made side shoves look about twice as survivable as they are.
 
@@ -165,6 +167,12 @@ Short answers, each backed by a file you can open on the spot.
 - **How do you keep three implementations honest?** Python is the reference; the browser and C++ ports
   are run from the Python tests (Node and g++) on fixed cases, including outcome, steps and time to rest.
   A reviewer fuzzed 400 random cases with zero mismatches. (`tests/test_humanoid_js.py`, `tests/test_cpp.py`)
+- **What does action chunking cost a VLA policy on a humanoid?** A chunk runs open-loop, so a shove that
+  lands mid-chunk waits for the next one. `breakpoint chunking` feeds that wait into the push model. If the
+  chunked policy closes the balance loop itself (usually a fast balance controller sits underneath, which
+  a chunk does not delay), 400 ms synchronous chunks with 50 ms inference cut the biped's front limit from
+  92 to 19 N·s at the worst moment, and real-time chunking (re-plan as soon as the next chunk is ready, arXiv:2506.07339) keeps
+  67. The lab page has an "Action chunk" slider that shows it live. (`breakpoint/chunking.py`)
 - **What would you do about bad teleop data?** `breakpoint episodes` tags each demonstration: it replays
   every recorded contact through the humanoid model at the latency measured at that second. Falls are
   dropped; link stalls (100 ms above the episode's own median), a blind link (median over 200 ms) and

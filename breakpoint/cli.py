@@ -334,20 +334,31 @@ def cmd_certify(a: argparse.Namespace) -> int:
 
 
 def cmd_humanoid(a: argparse.Namespace) -> int:
-    from .humanoid import JOBS, Conditions, Humanoid, WheeledBase, envelope, job_risk
+    from .humanoid import BODIES, JOBS, Conditions, envelope, job_risk
 
-    cond = Conditions(payload_kg=a.payload, friction=a.friction, latency_s=a.latency_ms / 1000.0)
-    bodies = {"biped": Humanoid(), "wheeled": WheeledBase()}
+    cond = Conditions(payload_kg=a.payload, payload_reach=a.reach, friction=a.friction, latency_s=a.latency_ms / 1000.0)
+    biped = BODIES["biped"]
+    if a.payload > 0 and a.payload * a.reach / (biped.mass_kg + a.payload) > biped.foot_half_length:
+        print(f"error: {a.payload:g} kg held {a.reach:g} m out puts the standing centre of mass past the foot; the model "
+              "does not lean back to compensate, so pick a shorter reach or a lighter load", file=sys.stderr)
+        return 2
+    bodies = dict(BODIES)
+    env_fn, risk_fn = {}, {}
+    if a.two_wheeled:  # the self-balancing balancer, beside the three bodies the rest of the lab compares
+        from .two_wheeled import TWO_WHEELED, envelope_two_wheeled, job_risk_two_wheeled
+
+        bodies["two-wheeled"] = TWO_WHEELED
+        env_fn["two-wheeled"], risk_fn["two-wheeled"] = envelope_two_wheeled, job_risk_two_wheeled
     out = {"conditions": cond.to_dict(), "envelope": {}, "jobs": {}}
     print(f"Push-recovery envelope (largest survivable shove, N·s) · payload {a.payload} kg, μ {a.friction}, "
           f"latency {a.latency_ms:.0f} ms")
     for name, body in bodies.items():
-        env = envelope(body, cond)
+        env = env_fn.get(name, envelope)(body, cond)
         out["envelope"][name] = env
-        print(f"  {name:>8}: " + "  ".join(f"{k} {v:.0f}" for k, v in env.items()))
+        print(f"  {name:>12}: " + "  ".join(f"{k} {v:.0f}" for k, v in env.items()))
     print(f"\nFailure odds by job ({a.trials} sampled shifts each, 95% upper bound in brackets)")
     for job in JOBS:
-        row = {n: job_risk(job, b, trials=a.trials, seed=a.seed) for n, b in bodies.items()}
+        row = {n: risk_fn.get(n, job_risk)(job, b, trials=a.trials, seed=a.seed) for n, b in bodies.items()}
         out["jobs"][job] = row
         cells = "   ".join(f"{n} {r['failure_rate']:.1%} (≤{r['failure_rate_upper_95']:.1%})" for n, r in row.items())
         print(f"  {job:<30} {cells}")
@@ -416,6 +427,89 @@ def cmd_episodes(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_chunking(a: argparse.Namespace) -> int:
+    from .chunking import chunking_table, chunking_tables, to_text
+
+    try:
+        chunks = tuple(float(x) for x in a.chunks.split(","))
+        if a.body == "all":
+            table = chunking_tables(chunks, a.inference_ms)
+            print("\n\n".join(to_text(t) for t in table["bodies"].values()))
+        else:
+            table = chunking_table(chunks, a.inference_ms, a.body)
+            print(to_text(table))
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    if a.out:
+        Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(a.out).write_text(json.dumps(table, indent=1))
+        print(f"\nwrote {a.out}")
+    return 0
+
+
+def cmd_humanoid_rl(a: argparse.Namespace) -> int:
+    from .humanoid_rl import RLConfig, StepPolicy, evaluate, save_eval, to_text, train
+
+    out = Path(a.out)
+    if a.policy:
+        policy = StepPolicy.load(a.policy)
+        history = json.loads(Path(a.history).read_text()) if a.history else []
+    elif a.mode == "imitate":
+        from .imitation import train as imitate
+
+        print(f"Behaviour cloning from the capture-point controller, then {a.dagger} DAgger rounds")
+        holes = None
+        if a.focus_holes:  # aim the focused share of each round at the holes earlier audits found (all of them)
+            holes = {}
+            for f in a.focus_holes:
+                for d, h in json.loads(Path(f).read_text())["evaluation"]["holes"].items():
+                    holes.setdefault(d, []).extend(iv for iv in h["holes"] if iv not in holes.get(d, []))
+            holes = {d: iv for d, iv in holes.items() if iv}
+        policy, history = imitate(episodes=a.episodes * 8, dagger_rounds=a.dagger, seed=a.seed, adv_eps=a.adv_eps,
+                                  hidden=a.hidden, focus=a.focus, holes=holes, focus_mix=a.focus_mix,
+                                  delayed_obs=a.delayed_obs)
+        if a.finetune:  # then PPO on reward, from the cloned policy, with little exploration noise
+            print(f"PPO fine-tuning for {a.finetune} iterations")
+            policy.log_std[:] = -1.6
+            policy, ppo = train(RLConfig(iterations=a.finetune, episodes_per_iter=128, seed=a.seed + 7, mode="scratch",
+                                         lr=1e-4, start_scale=1.0, min_scale=0.7, residual_cost=0.0,
+                                         freeze_obs_norm=True), policy=policy)
+            history = [*history, *ppo]
+        policy.save(out / "stepper.npz")
+    else:
+        print(f"Training a {a.mode} policy: {a.iterations} iterations x {a.episodes} episodes "
+              "(asymmetric actor-critic PPO, job-profile domain randomisation, per-direction adversarial curriculum)")
+        cfg = {"residual": RLConfig(iterations=a.iterations, episodes_per_iter=a.episodes, seed=a.seed),
+               "scratch": RLConfig(iterations=a.iterations, episodes_per_iter=a.episodes, seed=a.seed, mode="scratch",
+                                   lr=1e-3, start_scale=0.3, min_scale=0.2, residual_cost=0.0,
+                                   touchdown_cost=a.touchdown_cost),
+               "hip": RLConfig(iterations=a.iterations, episodes_per_iter=a.episodes, seed=a.seed, mode="hip", lr=1e-3,
+                               residual_cost=0.0)}[a.mode]
+        policy, history = train(cfg)
+        policy.save(out / "stepper.npz")
+    ev = evaluate(policy, trials=a.trials)
+    print()
+    print(to_text(ev))
+    # episodes per PPO iteration actually used (imitation has none; its fine-tuning uses 128)
+    per_iter = (128 if a.finetune else None) if (a.mode == "imitate" and not a.policy) else a.episodes
+    save_eval(ev, history, out / "evaluation.json", episodes_per_iteration=per_iter)
+    print(f"\nwrote {out / 'evaluation.json'}" + ("" if a.policy else f" and {out / 'stepper.npz'}"))
+    return 0
+
+
+def cmd_fall_predict(a: argparse.Namespace) -> int:
+    from .fall_predict import compare, to_text
+
+    c = compare(episodes_per_job=a.episodes, seed=a.seed)
+    print(to_text(c))
+    if a.out:
+        Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(a.out).write_text(json.dumps(c, indent=1))
+        print(f"\nwrote {a.out}")
+    return 0
+
+
 def cmd_hazards(a: argparse.Namespace) -> int:
     from .hazards import hazard_log, to_markdown
 
@@ -446,7 +540,7 @@ def cmd_fleet(a: argparse.Namespace) -> int:
         print(f"  {k:<13} {p[k][0]:g} … {p[k][1]:g}")
     print(f"  contact rate  {p['push_prob']:.0%} of shifts · steps on {p['step_prob']:.0%} of routes")
     for body, r in res["odds"].items():
-        print(f"  {body:<8} fails {r['failure_rate']:.1%} (≤ {r['failure_rate_upper_95']:.1%})  causes {r['causes']}")
+        print(f"  {body:<12} fails {r['failure_rate']:.1%} (≤ {r['failure_rate_upper_95']:.1%})  causes {r['causes']}")
     if a.out:
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)
         Path(a.out).write_text(json.dumps(res, indent=1))
@@ -567,6 +661,48 @@ def main(argv: list[str] | None = None) -> int:
     ep.add_argument("--out")
     ep.set_defaults(fn=cmd_episodes)
 
+    ch = sub.add_parser("chunking", help="what open-loop action chunks (VLA-style policies) cost in push recovery")
+    ch.add_argument("--chunks", default="0,50,100,200,400", help="chunk lengths in ms, comma-separated")
+    ch.add_argument("--inference-ms", type=float, default=50.0)
+    ch.add_argument("--body", default="all", help="biped, wheeled, wheel-legged or all (default)")
+    ch.add_argument("--out")
+    ch.set_defaults(fn=cmd_chunking)
+
+    hr = sub.add_parser("humanoid-rl", help="train a learned residual stepping policy and audit it against the analytic one")
+    hr.add_argument("--mode", choices=("residual", "scratch", "hip", "imitate"), default="residual",
+                    help="residual: correct the analytic footstep; scratch: learn stepping with no analytic help; "
+                         "hip: learn the torso swing (hip strategy) on top of analytic stepping; "
+                         "imitate: behaviour cloning + DAgger from the analytic controller (a scratch-mode policy)")
+    hr.add_argument("--dagger", type=int, default=4, help="DAgger rounds for --mode imitate")
+    hr.add_argument("--finetune", type=int, default=0, help="PPO iterations after imitation (--mode imitate)")
+    hr.add_argument("--adv-eps", type=float, default=0.0,
+                    help="--mode imitate: adversarial training, adding states perturbed by up to this many m or m/s")
+    hr.add_argument("--history", help="with --policy: the training history JSON to publish alongside the audit")
+    hr.add_argument("--hidden", type=int, default=64, help="--mode imitate: hidden units per layer")
+    hr.add_argument("--delayed-obs", action="store_true",
+                    help="--mode imitate: the network sees the CoM state one latency late, like the analytic controller")
+    hr.add_argument("--focus-holes", nargs="+",
+                    help="--mode imitate with --focus: aim at the holes in these evaluation.json files (accumulated)")
+    hr.add_argument("--focus-mix", action="store_true",
+                    help="with --focus-holes: split the focused share between the holes and heavy-load shoves")
+    hr.add_argument("--focus", type=float, default=0.0,
+                    help="--mode imitate: share of each DAgger round aimed at heavy-load front/rear shoves")
+    hr.add_argument("--touchdown-cost", type=float, default=0.0,
+                    help="--mode scratch: dense reward, penalty per metre between the new foot and the capture point")
+    hr.add_argument("--iterations", type=int, default=100)
+    hr.add_argument("--episodes", type=int, default=128, help="episodes per PPO iteration")
+    hr.add_argument("--seed", type=int, default=0)
+    hr.add_argument("--trials", type=int, default=150, help="paired shifts per job in the audit")
+    hr.add_argument("--policy", help="audit an already trained stepper.npz instead of training")
+    hr.add_argument("--out", default="runs/humanoid/rl")
+    hr.set_defaults(fn=cmd_humanoid_rl)
+
+    fp = sub.add_parser("fall-predict", help="how early a fall can be predicted: learned vs capture-point rule")
+    fp.add_argument("--episodes", type=int, default=120, help="recorded recoveries per job")
+    fp.add_argument("--seed", type=int, default=0)
+    fp.add_argument("--out", default="runs/humanoid/fall_predict.json")
+    fp.set_defaults(fn=cmd_fall_predict)
+
     hz = sub.add_parser("hazards", help="hazard log with measured frequencies from the humanoid lab")
     hz.add_argument("--trials", type=int, default=150)
     hz.add_argument("--seed", type=int, default=0)
@@ -574,12 +710,15 @@ def main(argv: list[str] | None = None) -> int:
     hz.add_argument("--fail-on-high", action="store_true", help="exit 1 if any hazard rates high")
     hz.set_defaults(fn=cmd_hazards)
 
-    hu = sub.add_parser("humanoid", help="humanoid push recovery: biped vs wheeled envelopes and job odds")
+    hu = sub.add_parser("humanoid", help="humanoid push recovery: biped, wheeled and wheel-legged envelopes and job odds")
     hu.add_argument("--payload", type=float, default=0.0, help="tote held in front (kg)")
+    hu.add_argument("--reach", type=float, default=0.35, help="how far in front of the body the tote is held (m)")
     hu.add_argument("--friction", type=float, default=0.8)
     hu.add_argument("--latency-ms", type=float, default=0.0)
     hu.add_argument("--trials", type=int, default=200)
     hu.add_argument("--seed", type=int, default=0)
+    hu.add_argument("--two-wheeled", action="store_true",
+                    help="also model a two-wheeled self-balancing body (breakpoint/two_wheeled.py)")
     hu.add_argument("--out")
     hu.set_defaults(fn=cmd_humanoid)
 

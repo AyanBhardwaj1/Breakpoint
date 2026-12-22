@@ -18,12 +18,16 @@ validated physics scenario and runs a quadruped through it in MuJoCo. It then:
 
 - A latency gate, not more training, took the best quadruped policy from 10% to 0 of 60 falls under
   teleoperation lag (readiness 84.1, up from 66.8 for its bare gait).
-- A full-size humanoid lab in Python, the browser and allocation-free C++17, held equal by tests: side
-  shoves are the biped's weak spot (44 vs 92 N·s from the front), and a wheeled base survives 2.7× more
-  from the side but fails 45% of home-care routes.
+- A full-size humanoid lab comparing three bodies, in Python, the browser and allocation-free C++17,
+  held equal by tests: side shoves are the biped's weak spot (44 vs 92 N·s from the front); a wheeled
+  base survives 2.7× more from the side but fails 45% of home-care routes; a wheel-legged hybrid climbs
+  what stops the wheels.
+- What an AI policy's own action chunks cost: if a VLA-style policy closes the balance loop itself, 400 ms
+  open-loop chunks cut the biped's front limit from 92 to 19 N·s at the worst moment; real-time chunking
+  keeps 67 (`breakpoint chunking`, with sources in `docs/research/`).
 - Paired design levers with a sign test: a 15% faster swing saves 25 of 750 sampled shifts and loses
   none; 25% more ankle torque saves none.
-- Six independent code reviews, 48 findings fixed with regression tests, several of which made the
+- Eleven independent code reviews, 84 findings fixed (bugs with regression tests), several of which made the
   results less flattering. They are written up below.
 
 ![playground](docs/playground.png)
@@ -51,15 +55,74 @@ and the browser lab at `/humanoid`):
   capture point. It survives about 1.5× bigger shoves from the front (137 vs 92 N·s) and 2.7× from the side
   (120 vs 44 N·s), but it cannot climb anything taller than a 2.5 cm threshold. Side shoves are the biped's
   weak spot: the leg that must step cannot cross the leg that carries the weight.
+- **Wheel-legged hybrid.** Four short legs with a wheel at each foot: it drives under the capture point
+  like the wheeled base, with a smaller, lighter body and a quicker drive, and its legs lift it onto
+  steps up to 15 cm. It holds 95 N·s from the front and 91 from the side, and in this model it finishes
+  every job except home-care routes with stairs over 15 cm. A two-wheeled self-balancing body
+  (`humanoid --two-wheeled`, and a body option in the browser lab) balances by driving its axle under the capture point: smallest
+  envelope of the four (48 / 37 N·s front / side) and the most sensitive to lag (19 N·s front at 200 ms),
+  yet close to the biped on most jobs, and blocked by home-care stairs on 35% of routes.
+- **Learning to step** (`python -m breakpoint humanoid-rl --mode imitate|scratch|residual|hip`). PPO in
+  numpy with an asymmetric actor-critic (the critic also sees payload, friction, lag and the shove), job-profile
+  domain randomisation and a per-direction adversarial curriculum (PPO gradient checked against finite
+  differences); and imitation learning, behaviour cloning plus DAgger from the analytic controller. Every
+  learned policy is audited against the analytic controller on the same 750 job shifts:
+  - *Imitation* (published, live in the lab): behaviour cloning + 4 DAgger rounds (6,051 labelled states)
+    matches the expert's envelope (92 / 62 / 44 N·s front / diagonal / side) and loses 4 of 750 shifts, not
+    significant (p = 0.13). Cloning without DAgger stays at stepping in place for shoves from the front
+    (25 N·s); PPO fine-tuning afterwards made it worse (front 92 → 70, 14 shifts lost, 4 saved).
+  - *Reward alone* (from scratch): 32,000 episodes of PPO did not learn to step on two seeds (69 and 72 shifts
+    lost; 72 again with a dense touchdown reward). Only 0.3–2.7% of reachable footsteps save the robot, too small a target
+    for exploration noise. An earlier run that seemed to learn had a bug an independent review found.
+  - *Fragility and two fixes*: a 2 cm adversarial error in the network's inputs cuts the learned stepper to
+    25 / 54 / 37 N·s. A Simplex-style runtime shield (fall back to the analytic step past 10 cm) keeps the
+    learned policy in charge of 97% of footsteps and restores the front (91) but not the side (37);
+    adversarial training inside DAgger restores the side but costs the clean rear limit (91 → 49); both
+    together hold 92 / 60 / 44 under attack. Corrupting the capture-point estimate instead, and measuring the
+    first fall on a grid (bisection can skip holes; a review caught it doing so): the learned stepper first
+    falls at 78 N·s from the front even with clean inputs (its bisected limit, 92, hides a hole), and at
+    18 N·s if the estimator underestimates the fall by 10%, where the analytic controller holds 90; the
+    shield restores 90. A brute-force scan (every 0.5 N·s) finds the holes: the published stepper survives
+    91 N·s from the rear but falls between 30.5 and 36, and 11 of the 12 learned policies that step have
+    such holes (only one seed is clean). Aiming DAgger data at the holes (`--focus-holes`) closed them all,
+    and the re-run audit showed it reopened the 20 kg payload weakness. Targeting both (`--focus-mix`) gave
+    no holes, no lost shifts and analytic-level robustness to a 10% estimate error, but a new gap at 30 kg;
+    on another seed two rounds of it each closed one hole and opened another, and a third round aimed at
+    every hole found so far closed them all and lost no job shift but opened three new ones. A fourth
+    accumulated round converged: no holes, the expert's first fall (94 / 66 / 46 N·s), within 2 N·s of it at
+    20 and 30 kg, as robust as the analytic controller to a 10% estimate error, and 1 shift saved / 1 lost.
+    Only a full re-audit after every round showed which mole came back up.
+  - *What the job audit misses*: three seeds of the published recipe agree on envelope and job odds, but two
+    of them keep only 79–80 of the expert's 122 N·s front with a 20 kg load, inside the training range; the
+    750 sampled shifts rarely pair a heavy load with a near-limit front shove, the payload sweep caught it.
+    Network size behaves the same way (8 to 64 units alike in range, 83–146 of 148 N·s at 40 kg). Aiming 30%
+    of each DAgger round at that weak spot (`--focus 0.3`) fixed it (79 → 118 of 122 at 20 kg, 147 of 148 at
+    40 kg, scored on the loads it trained on); adding adversarial training too made it robust to the input
+    attack but lost 13 job shifts. Every fix is a trade, so every change goes back through the whole audit.
+    The reward-only policy falls with a 40 kg load and no shove at all.
+  - *Residual* (correct the capture-point footstep): nothing to win, since every side-shove step is already
+    at the 40 cm reach limit. *Hip strategy* (a torso swing shifts the centroidal moment pivot): the analytic
+    rule lifts the envelope 4–10%; a learned hip policy matches it and adds about 5% on the diagonals.
+- **Fall prediction** (`python -m breakpoint fall-predict`, and live in the lab). A logistic predictor on
+  simulated recoveries catches 91% of held-out falls with a 526 ms median lead time, against 84% and 360 ms
+  for a capture-point rule, with its alarm threshold fixed in advance by split conformal calibration so false
+  alarms stay at about 1% (measured: 1.2%).
+- **Reach** (`--reach`, and a slider in the lab). Holding a tote further out shifts the centre of mass
+  forward: with 20 kg, from 20 to 40 cm, front shoves get easier and rear shoves harder (87 → 74 N·s).
+- **Action chunking** (`python -m breakpoint chunking`). Physical-AI policies often run a chunk of actions
+  open-loop, so a shove mid-chunk waits for the next one. If the chunked policy closes the balance loop
+  itself (real stacks usually keep a fast balance controller underneath), 400 ms synchronous chunks with
+  50 ms inference cut the biped's front limit from 92 to 19 N·s when the shove lands at the worst moment;
+  real-time chunking (arXiv:2506.07339) keeps it at 67. This measures the delay to the first reaction only. Notes and sources: `docs/research/physical-ai-and-morphologies.md`.
 - **Odds by job** (150 sampled shifts each):
 
-  | Job | Biped | Wheeled |
-  |---|---|---|
-  | Line-side kitting | 2.0% (hard side shoves) | 0% |
-  | Tote handling | 6.0% (hard side shoves) | 0% |
-  | Trailer unloading | 17.3% (heavy cases, ramps) | 24.7% (blocked) |
-  | Home care | 0% | 45.3% |
-  | Teleoperated data collection | 7.3% (shoves under lag) | 0% |
+  | Job | Biped | Wheeled | Wheel-legged |
+  |---|---|---|---|
+  | Line-side kitting | 2.0% (hard side shoves) | 0% | 0% |
+  | Tote handling | 6.0% (hard side shoves) | 0% | 0% |
+  | Trailer unloading | 17.3% (heavy cases, ramps) | 24.7% (blocked) | 0% |
+  | Home care | 0% | 45.3% | 9.3% (stairs over 15 cm) |
+  | Teleoperated data collection | 7.3% (shoves under lag) | 0% | 0% |
 
   Each job draws from its own random stream; with 150 shifts a rate is good to a few points, so the
   95% upper bounds in `runs/humanoid/baseline.json` are the numbers to plan with.
@@ -77,6 +140,17 @@ and the browser lab at `/humanoid`):
   shoves with no latency at all, and that Python rounded latency differently from the JavaScript and C++
   ports. All three ports were fixed together, each finding has a regression test, and the ports now agree
   on time-to-rest as well as outcome. The job odds above are the honest, less flattering result.
+- **A learning result withdrawn.** A review of the learning code found that the slip-explaining rerun
+  (below) called the training policy a second time, so PPO batches held decisions from a different world:
+  in 300 episodes, 160 had more than the 3 decisions one run allows. With that fixed, the from-scratch PPO
+  policy that had seemed to learn forward stepping no longer learns at all, so the claim was withdrawn and
+  imitation learning replaced it. The same review found the hip swing could exceed the friction cone on
+  slippery floors; it is now capped in all three ports.
+- **A confound in a result that survived.** A further review found that "PPO fine-tuning made the cloned
+  stepper worse" was mostly PPO re-fitting the network's input normalisation on its own states (that alone,
+  with no gradient step, cut the front limit to 25 N·s), and that the imitation labels clipped each axis of
+  the expert's step instead of its length. With both fixed and everything re-run, fine-tuning still hurts
+  (front 92 → 70), by less; the shield claims now report the diagonal and side, where it helps less.
 - **Blaming the right cause.** A falling robot's foot always slips in the end, so "slipped" used to be the
   most common failure. The controller now respects the friction cone (it pulls the centre of pressure
   toward the centre of mass, as a balance QP would), and a failure counts as a slip only if the same shove
@@ -125,8 +199,9 @@ INT8 is 3.6× smaller at no measured robustness cost. The FP16 row also shows th
 ## Product site
 
 `web/` is the deployable site: a landing page, the hosted quadruped lab (`/app`), the humanoid lab
-(`/humanoid`: shove the robot, legs vs wheels by job, live design-lever toggles, the capturability map,
-the teleop episode filter, and a shareable link for every scenario), a roles page mapping each team to
+(`/humanoid`: shove one of three bodies, legs vs wheels by job, live design-lever toggles, the
+capturability map, what an AI policy's action chunks cost, the teleop episode filter, a sticky section
+index, and a shareable link for every scenario; result tables link straight to the scenario they measure), a roles page mapping each team to
 the code (`/roles`), docs, readiness reports, and a Python serverless API that runs the same simulator.
 A test keeps the committed `web/` build in sync with `site/`. It is built from `site/` by
 `python scripts/build_site.py`. Preview it locally with `python scripts/serve_site.py`
@@ -173,12 +248,15 @@ hand-written backprop, and that backprop is checked against finite differences i
 | `explain.py` | Evidence-based failure explanations, e.g. "Fell 0.7 s after a 12.0 N·s shove from the right: it tipped over with slippery ground (μ=0.20) and a 3.0 kg payload." Every clause is computed from the scenario and outcome. |
 | `gym_env.py` | Gymnasium adapter for external RL libraries. |
 | `humanoid.py` | Humanoid push recovery: linear inverted pendulum, capture-point stepping, wheeled-base model, job odds. Ported to `site/assets/humanoid.js` and `cpp/capture_point.hpp` with parity tests. |
+| `humanoid_rl.py` | Learned stepping: PPO (asymmetric actor-critic, adversarial curriculum), and the audit every learned stepper goes through: paired job odds, input attack, runtime shield, estimate errors, out-of-range sweep, hole scan. Shield and policy ported to `site/assets/policy.js` and `cpp/shield.hpp` / `cpp/policy.hpp`. |
+| `imitation.py` | Behaviour cloning + DAgger from the capture-point controller, with optional adversarial training and audit-driven (payload or hole-targeted) data. |
+| `fall_predict.py` | Learned fall predictor with a split-conformal alarm threshold; runs live in the lab. |
 | `fleet.py` | Fits a site's deployment profile from per-shift telemetry (JSON Lines) with robust quantiles, then re-runs humanoid odds. |
 | `design.py` | Design levers: re-runs every job on the same sampled shifts with one spec improved (swing time, reach, torque, latency, grip…) and reports shifts fixed vs broken with a sign test. |
 | `episodes.py` | Teleop demonstration filter: replays each recorded contact through the humanoid model at the latency measured at that moment and tags the episode clean, lag (a stall or a blind link), near-fall (25% harder would fall) or fall. |
 | `hazards.py` | Hazard log with measured frequencies, 95% bounds, a risk matrix, mitigations and verify commands. |
 | `quantize.py` | FP16 and INT8 policy compression, profiled and re-audited for robustness. |
-| `cli.py` | 17 commands: `compile`, `run`, `train`, `audit`, `harden`, `regress`, `deploy`, `redteam`, `leaderboard`, `serve`, `certify`, `quantize`, and for the humanoid lab `humanoid`, `hazards`, `design`, `fleet` and `episodes`. `certify` writes a traceable readiness certificate (policy SHA-256, toolchain versions, git commit, scorecard, margins, deployment risk, search budget) and exits non-zero below `--min-score`. |
+| `cli.py` | 20 commands: `compile`, `run`, `train`, `audit`, `harden`, `regress`, `deploy`, `redteam`, `leaderboard`, `serve`, `certify`, `quantize`, and for the humanoid lab `humanoid`, `hazards`, `design`, `fleet`, `episodes`, `chunking`, `humanoid-rl` and `fall-predict`. `certify` writes a traceable readiness certificate (policy SHA-256, toolchain versions, git commit, scorecard, margins, deployment risk, search budget) and exits non-zero below `--min-score`. |
 | `server.py`, `static/` | FastAPI and a three.js playground. You can compile a scenario, watch the replay, or use **Shove mode**, where you push the robot live over a WebSocket and score how much impulse it absorbs before it falls. A **ghost** mode replays a second policy as a translucent overlay in the same world. |
 
 ## Quick start
@@ -199,6 +277,9 @@ python -m breakpoint humanoid --latency-ms 150     # humanoid: biped vs wheeled 
 python -m breakpoint design                        # which spec change buys the most robustness (paired)
 python -m breakpoint hazards                       # hazard log with measured frequencies
 python -m breakpoint episodes --demo 200           # tag teleop demonstrations: clean, lag, near-fall, fall
+python -m breakpoint chunking                      # what open-loop action chunks cost in push recovery
+python -m breakpoint humanoid-rl --mode imitate    # learn stepping by imitation (cloning + DAgger), then audit it
+python -m breakpoint fall-predict                  # how early a fall can be predicted, at a fixed false-alarm rate
 python -m breakpoint fleet --demo "tote handling"  # fit a site profile from shift telemetry, re-run odds
 python -m breakpoint quantize --policy runs/v2field/policy_v2field.npz --gated   # INT8 with a robustness check
 cmake -S cpp -B build-cpp && cmake --build build-cpp && ./build-cpp/breakpoint_cp bench 2   # C++ controller
@@ -342,6 +423,22 @@ a unit-test suite.
   momentum, no swing-leg dynamics). It compares designs; it does not replace whole-body simulation.
   The biped compensates latency with a Smith predictor; the wheeled base acts on the raw delayed
   measurement, which is conservative for the wheels. Its tip-over threshold is a heuristic.
+- The published learned stepper reads the true current centre-of-mass position and velocity, while the
+  analytic controller reads the latency-delayed (Smith-predicted) capture-point estimate. Retraining with
+  the same, delayed information (`--delayed-obs`) changed little (0 / 2 job shifts against 0 / 4, still
+  fragile to a 10% estimate error), so the head start is not what the conclusions rest on; the delayed
+  observation also runs in the browser lab ("Learned, delayed inputs"; the C++ port runs only the
+  network's forward pass, which does not depend on it).
+- Push envelopes come from bisection, which assumes that surviving a shove means surviving every smaller
+  one. That holds for the analytic controller in clean conditions but not for a learned stepper (the
+  published one first falls at 78 N·s from the front yet survives 92) or under estimate errors; the
+  estimate-error audit therefore reports the first fall on a grid, which in turn can miss a hole narrower
+  than its 4 N·s spacing. No finite search proves a learned policy safe below a number.
+- The humanoid learning results are small-budget CPU runs (mostly single seeds; three seeds for the
+  published recipe; 32,000 episodes of PPO; a few thousand labelled states for imitation). "PPO did not learn to step" means with these settings and this
+  budget, not that it cannot. The imitation teacher is the analytic controller in the same simulator, so
+  the learned stepper can at best match it; on a robot the teacher would be teleoperation or a slower
+  optimisation-based controller, with their own errors.
 
 See `reports/Legged robot robustness platform.md` for the research behind these design choices
 (the notes it draws on are in `research_notes/`). `scripts/reproduce.sh` re-runs every committed

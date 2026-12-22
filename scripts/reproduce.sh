@@ -37,7 +37,46 @@ python -m breakpoint quantize --policy runs/v2field/policy_v2field.npz --gated -
 
 # 5. humanoid lab: envelopes and job odds, hazard log, design levers, fleet fit, teleop episode filter
 python -m breakpoint humanoid --trials 150 --out runs/humanoid/baseline.json
+python -m breakpoint humanoid --trials 150 --two-wheeled --out runs/humanoid/two_wheeled.json
 python -m breakpoint hazards  --out runs/humanoid/hazards.md
 python -m breakpoint design   --trials 150 --out runs/humanoid/levers.json
 python -m breakpoint fleet    --log runs/fleet/tote-handling.jsonl --out runs/fleet/tote-handling.json
 python -m breakpoint episodes --demo 200 --write-demo runs/episodes/teleop-demo.jsonl --out runs/episodes/teleop-demo.json
+python -m breakpoint chunking --out runs/humanoid/chunking.json
+
+# 6. humanoid learning. Published stepper: imitation of the analytic controller (behaviour cloning + 4 DAgger
+#    rounds). For comparison: the same policy after PPO fine-tuning, stepping learned from scratch by PPO,
+#    and the hip strategy learned by PPO. Then the C++ export of the published stepper, and fall prediction.
+python -m breakpoint humanoid-rl --mode imitate --episodes 150 --dagger 4 --out runs/humanoid/rl
+python -m breakpoint humanoid-rl --mode imitate --episodes 150 --dagger 4 --finetune 120 --out runs/humanoid/rl_imitate
+python -m breakpoint humanoid-rl --mode scratch --iterations 250 --seed 5 --out runs/humanoid/rl_scratch
+python -m breakpoint humanoid-rl --mode hip --iterations 100 --seed 3 --out runs/humanoid/rl_hip
+# supporting runs behind the research notes (not shown on the site): cloning without DAgger, network size,
+# adversarial training inside DAgger, and reward-only PPO with a dense touchdown reward
+python -m breakpoint humanoid-rl --mode imitate --episodes 150 --dagger 0 --out runs/humanoid/extra/clone_only
+for h in 8 16 32; do
+  python -m breakpoint humanoid-rl --mode imitate --episodes 150 --dagger 4 --hidden $h --out runs/humanoid/extra/imitate_h$h
+done
+python -m breakpoint humanoid-rl --mode imitate --episodes 150 --dagger 4 --adv-eps 0.02 --out runs/humanoid/extra/imitate_adv2
+python -m breakpoint humanoid-rl --mode scratch --iterations 250 --seed 5 --touchdown-cost 1.0 --out runs/humanoid/extra/scratch_dense
+# seed variation: the published imitation recipe on two more seeds, reward-only PPO on one more
+for s in 1 2; do
+  python -m breakpoint humanoid-rl --mode imitate --episodes 150 --dagger 4 --seed $s --out runs/humanoid/extra/imitate_s$s
+done
+python -m breakpoint humanoid-rl --mode scratch --iterations 250 --seed 6 --out runs/humanoid/extra/scratch_s6
+# audit-driven data: seed 1 again, with 30% of each DAgger round aimed at the heavy-load weak spot its audit found
+python -m breakpoint humanoid-rl --mode imitate --episodes 150 --dagger 4 --seed 1 --focus 0.3 --out runs/humanoid/extra/imitate_s1_focus
+python -m breakpoint humanoid-rl --mode imitate --episodes 150 --dagger 4 --seed 1 --focus 0.3 --adv-eps 0.02 --out runs/humanoid/extra/imitate_s1_focus_adv2
+# hole-targeted data: aim 20% of each DAgger round at the holes the published policy's hole scan found
+python -m breakpoint humanoid-rl --mode imitate --episodes 150 --dagger 4 --focus 0.2 --focus-holes runs/humanoid/rl/evaluation.json --out runs/humanoid/extra/imitate_holes
+python -m breakpoint humanoid-rl --mode imitate --episodes 150 --dagger 4 --focus 0.3 --focus-holes runs/humanoid/rl/evaluation.json --focus-mix --out runs/humanoid/extra/imitate_holes_payload
+python -m breakpoint humanoid-rl --mode imitate --episodes 150 --dagger 4 --seed 2 --focus 0.3 --focus-holes runs/humanoid/extra/imitate_s2/evaluation.json --focus-mix --out runs/humanoid/extra/imitate_s2_holes_payload
+python -m breakpoint humanoid-rl --mode imitate --episodes 150 --dagger 4 --seed 2 --focus 0.3 --focus-holes runs/humanoid/extra/imitate_s2_holes_payload/evaluation.json --focus-mix --out runs/humanoid/extra/imitate_s2_holes_payload_r2
+python -m breakpoint humanoid-rl --mode imitate --episodes 150 --dagger 4 --seed 2 --focus 0.3 --focus-holes runs/humanoid/extra/imitate_s2/evaluation.json runs/humanoid/extra/imitate_s2_holes_payload/evaluation.json runs/humanoid/extra/imitate_s2_holes_payload_r2/evaluation.json --focus-mix --out runs/humanoid/extra/imitate_s2_accumulated
+python -m breakpoint humanoid-rl --mode imitate --episodes 150 --dagger 4 --seed 2 --focus 0.3 --focus-holes runs/humanoid/extra/imitate_s2/evaluation.json runs/humanoid/extra/imitate_s2_holes_payload/evaluation.json runs/humanoid/extra/imitate_s2_holes_payload_r2/evaluation.json runs/humanoid/extra/imitate_s2_accumulated/evaluation.json --focus-mix --out runs/humanoid/extra/imitate_s2_accumulated_r4
+python -m breakpoint humanoid-rl --mode imitate --episodes 150 --dagger 4 --seed 2 --focus 0.3 --focus-holes runs/humanoid/extra/imitate_s2/evaluation.json runs/humanoid/extra/imitate_s2_holes_payload/evaluation.json runs/humanoid/extra/imitate_s2_holes_payload_r2/evaluation.json runs/humanoid/extra/imitate_s2_accumulated/evaluation.json --focus-mix --adv-eps 0.02 --out runs/humanoid/extra/imitate_s2_accumulated_r4_adv2
+python -m breakpoint humanoid-rl --mode imitate --episodes 150 --dagger 4 --seed 2 --focus 0.3 --focus-holes runs/humanoid/extra/imitate_s2/evaluation.json runs/humanoid/extra/imitate_s2_holes_payload/evaluation.json runs/humanoid/extra/imitate_s2_holes_payload_r2/evaluation.json runs/humanoid/extra/imitate_s2_accumulated/evaluation.json runs/humanoid/extra/imitate_s2_accumulated_r4_adv2/evaluation.json --focus-mix --adv-eps 0.02 --out runs/humanoid/extra/imitate_s2_accumulated_r5_adv2
+# the published recipe again, but the network sees the CoM state one latency late, like the analytic controller
+python -m breakpoint humanoid-rl --mode imitate --episodes 150 --dagger 4 --delayed-obs --out runs/humanoid/extra/imitate_delayed
+python scripts/export_policy.py runs/humanoid/rl/stepper.npz runs/humanoid/rl/stepper.txt
+python -m breakpoint fall-predict --out runs/humanoid/fall_predict.json

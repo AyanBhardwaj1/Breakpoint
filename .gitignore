@@ -10,3 +10,4 @@ build-cpp/
 
 # stray screenshots from local checks
 /*.png
+*.egg-info/

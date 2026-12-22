@@ -10,9 +10,16 @@
 
   const BIPED = { kind: "biped", mass_kg: 72, com_height: 0.95, foot_half_length: 0.11, foot_half_width: 0.05,
     stance_half_width: 0.11, max_step: 0.55, max_lateral_step: 0.40, min_swing: 0.32, max_steps: 3,
-    max_step_up: 0.18, ankle_torque: 150, swing_load_factor: 0.6 };
+    max_step_up: 0.18, ankle_torque: 150, swing_load_factor: 0.6,
+    hip_torque: 0, torso_inertia: 5.0, torso_max_angle: 0.4, // hip strategy off by default (humanoid.py)
+    delayed_obs: false }; // a learned stepper sees the true current CoM state unless set
   const WHEELED = { kind: "wheeled", mass_kg: 90, com_height: 1.0, half_length: 0.30, half_width: 0.24,
     max_accel: 2.5, max_speed: 1.5, reaction_s: 0.05, max_step_up: 0.025 };
+  const WHEEL_LEGGED = Object.assign({}, WHEELED, { kind: "wheel-legged", mass_kg: 60, com_height: 0.85, half_length: 0.20,
+    half_width: 0.18, max_accel: 4.0, max_speed: 2.5, reaction_s: 0.04, max_step_up: 0.15 }); // humanoid.py WHEEL_LEGGED
+  // a two-wheeled self-balancer (breakpoint/two_wheeled.py TwoWheeled): no static footprint front-to-back
+  const TWO_WHEELED = { kind: "two-wheeled", mass_kg: 45, com_height: 0.90, track_half_width: 0.25, contact_half_length: 0.02,
+    max_accel: 4.0, max_speed: 3.0, reaction_s: 0.03, max_lean: 0.35, max_step_up: 0.05, gain: 1.3 };
   const CONDITIONS = { payload_kg: 0, payload_reach: 0.35, payload_height: 1.05, friction: 0.8, latency_s: 0,
     actuator_strength: 1, floor_slope_deg: 0, floor_step_m: 0 };
 
@@ -49,6 +56,7 @@
     let t = 0, steps = 0, dbl = true, swingUntil = -1, planned = null;
     const lat = ticks(cond.latency_s);
     const hist = [];
+    const st = []; // [x, y, vx, vy] per tick, for a learned stepper that sees the CoM state one latency late
     const maxOff = cond.friction * z;
     const hx = Math.min(robot.foot_half_length, copReach);
     // Smith predictor (see humanoid.py): roll the late measurement forward with the CoP commanded since.
@@ -57,6 +65,7 @@
     const ringX = new Array(lat).fill(p0x), ringY = new Array(lat).fill(p0y);
     let sumX = (eN - 1) * p0x, sumY = (eN - 1) * p0y;
     let tick = 0, swX = 0, swY = 0; // swX/swY: the loaded foot during the first swing
+    let hipDecided = false, hipT0 = null, hipDx = 0, hipDy = 0, hipAmp = 0, hipT1 = 0; // one torso swing per recovery
     let reason = "";
     let i = 0;
     let finished = false;
@@ -65,6 +74,7 @@
       hist.push([xix, xiy]);
       const seen = hist.length > lat ? hist[hist.length - 1 - lat] : prePush; // stale view is the pre-push state
       const estX = lat ? eN * seen[0] - sumX : seen[0], estY = lat ? eN * seen[1] - sumY : seen[1];
+      if (robot.delayed_obs) st.push([x, y, vx, vy]);
       const hw = dbl ? supportHalfW : robot.foot_half_width;
       const lox = sx - hx, hix = sx + hx, loy = sy - hw, hiy = sy + hw;
       let bx0 = lox, bx1 = hix, by0 = loy, by1 = hiy;
@@ -88,6 +98,12 @@
         const sr = Math.min(Math.max((-b2 + Math.sqrt(Math.max(b2 * b2 - 4 * a2 * c2, 0))) / (2 * a2), 0), 1);
         px = qx + sr * dx; py = qy + sr * dy;
       }
+      if (hipT0 !== null && t - hipT0 < 2 * hipT1) { // bang-bang torso swing shifts the centroidal moment pivot
+        const sign = t - hipT0 < hipT1 ? 1 : -1, k = sign * hipAmp * robot.hip_torque / (m * G);
+        px += k * hipDx; py += k * hipDy;
+        const off = norm(px - x, py - y); // friction limits the shifted pivot too (humanoid.py)
+        if (off > maxOff) { px = x + (px - x) * (maxOff / off); py = y + (py - y) * (maxOff / off); }
+      }
       if (lat) {
         const j = tick % lat;
         sumX = eDt * sumX + (eDt - 1) * px - eN * (eDt - 1) * ringX[j];
@@ -106,6 +122,24 @@
         }
         const e = Math.exp(w * swing);
         let dx = qx + (estX - qx) * e - sx, dy = qy + (estY - qy) * e - sy;
+        // delayed_obs (humanoid.py Humanoid.delayed_obs): the measured state, one latency late
+        const [ox, oy, ovx, ovy] = robot.delayed_obs ? (st.length > lat ? st[st.length - 1 - lat] : [offset, 0, 0, 0]) : [x, y, vx, vy];
+        const obs = [ox - sx, oy - sy, ovx, ovy, estX - sx, estY - sy, steps, dbl ? 1 : 0, dx, dy];
+        if (robot.hip_torque > 0 && !hipDecided) { // the analytic rule throws the torso toward the capture point
+          hipDecided = true;
+          const ex = estX - px, ey = estY - py, en = Math.hypot(ex, ey) + 1e-12;
+          const h = typeof robot.hip === "function" ? robot.hip(obs) : [ex / en, ey / en];
+          const amp = Math.min(1, Math.hypot(h[0], h[1]));
+          if (amp > 0.05) {
+            hipT0 = t; hipDx = h[0] / Math.hypot(h[0], h[1]); hipDy = h[1] / Math.hypot(h[0], h[1]); hipAmp = amp;
+            hipT1 = Math.sqrt(robot.torso_max_angle * robot.torso_inertia / (amp * robot.hip_torque));
+          }
+        }
+        if (typeof robot.stepper === "function") {
+          // a learned residual on the analytic footstep (humanoid.py `stepper`); the limits below still clip it
+          const r = robot.stepper(obs);
+          dx += r[0]; dy += r[1];
+        }
         const reach = norm(dx, dy);
         if (reach > robot.max_step) { dx *= robot.max_step / reach; dy *= robot.max_step / reach; }
         dy = clamp(dy, -robot.max_lateral_step, robot.max_lateral_step);
@@ -150,7 +184,8 @@
     const delay = ticks(cond.latency_s + base.reaction_s);
     const hist = [];
     let t = 0, i = 0;
-    const tipX = hx + base.max_speed ** 2 / (2 * accel) + 0.25, tipY = hy + base.max_speed ** 2 / (2 * accel) + 0.25;
+    // with no traction (friction 0) there is no finite stopping room: no tip check (as in humanoid.py)
+    const tipX = accel > 0 ? hx + base.max_speed ** 2 / (2 * accel) + 0.25 : Infinity, tipY = accel > 0 ? hy + base.max_speed ** 2 / (2 * accel) + 0.25 : Infinity;
     while (t < horizon) {
       const xix = x + vx / w + biasX, xiy = y + vy / w;
       hist.push([xix - bx, xiy - by]);
@@ -182,12 +217,57 @@
     return result(ok, 0, ok ? "came to rest" : "still moving at the end of the horizon", t, rec);
   }
 
+  // Mirrors breakpoint/two_wheeled.py recover_two_wheeled: drive the axle under the capture point.
+  function recoverTwoWheeled(impulse, dirDeg, body, cond, record, horizon) {
+    body = Object.assign({}, TWO_WHEELED, body); cond = Object.assign({}, CONDITIONS, cond); horizon = horizon || 5;
+    const rec = record ? { com: [], capture: [], footsteps: [] } : null;
+    if (cond.floor_step_m > body.max_step_up) return result(false, 0, `blocked: a ${Math.round(cond.floor_step_m * 100)} cm step is taller than it can climb`, 0, rec);
+    const m = body.mass_kg + cond.payload_kg;
+    const z = (body.mass_kg * body.com_height + cond.payload_kg * cond.payload_height) / m;
+    const w = Math.sqrt(G / z);
+    const slopeAcc = G * Math.sin(cond.floor_slope_deg * Math.PI / 180);
+    const accel = Math.max(0, body.max_accel * Math.max(cond.actuator_strength, 0.05) * Math.min(1, 2 * cond.friction) - Math.abs(slopeAcc));
+    const biasX = slopeAcc / (w * w);
+    const a0 = dirDeg * Math.PI / 180;
+    let x = -biasX, y = 0, vx = (impulse / m) * Math.cos(a0), vy = (impulse / m) * Math.sin(a0), b = 0, bv = 0;
+    const hx = body.contact_half_length, hy = body.track_half_width;
+    const delay = ticks(cond.latency_s + body.reaction_s), lean = z * Math.tan(body.max_lean);
+    const hist = [];
+    let t = 0, i = 0;
+    while (t < horizon) {
+      const xix = x + vx / w + biasX, xiy = y + vy / w;
+      hist.push(xix - b);
+      const seen = hist.length > delay ? hist[hist.length - 1 - delay] : 0;
+      const px = clamp(xix, b - hx, b + hx), py = clamp(xiy, -hy, hy);
+      const dn = norm(x - px, y - py);
+      if (dn > cond.friction * z) return result(false, 0, `slipped: needed friction ${(dn / z).toFixed(2)} > ${cond.friction.toFixed(2)}`, t, rec);
+      const desired = clamp(body.gain * w * seen, -body.max_speed, body.max_speed);
+      bv += clamp(desired - bv, -accel * DT, accel * DT);
+      b += bv * DT;
+      vx += (w * w * (x - px) + slopeAcc) * DT; vy += w * w * (y - py) * DT;
+      x += vx * DT; y += vy * DT; t += DT; i += 1;
+      if (rec && i % 10 === 0) {
+        rec.com.push([+t.toFixed(3), +x.toFixed(4), +y.toFixed(4)]);
+        rec.capture.push([+t.toFixed(3), +xix.toFixed(4), +xiy.toFixed(4)]);
+        rec.footsteps.push([+t.toFixed(3), +b.toFixed(4), 0, 2]);
+      }
+      if (Math.abs(y) > hy) return result(false, 0, "tipped over sideways: the centre of mass passed a wheel", t, rec);
+      if (Math.abs(x - b) > lean) return result(false, 0, "fell: leaned further than the drive could catch", t, rec);
+      const ex = x + vx / w + biasX - b, ey = y + vy / w;
+      if (t > 0.3 && norm(vx, vy) < 0.02 && Math.abs(bv) < 0.02 && Math.abs(ex) <= hx + 0.005 && Math.abs(ey) <= hy + 0.005) return result(true, 0, "came to rest", t, rec);
+    }
+    return result(false, 0, "still moving at the end of the horizon", t, rec);
+  }
+
   // `body` is "biped", "wheeled", or { kind: "biped" | "wheeled", ...robot overrides } (e.g. a design lever).
   const kindOf = (body) => (typeof body === "string" ? body : body.kind);
   const overridesOf = (body) => (typeof body === "string" ? {} : body);
   function recover(body, impulse, dirDeg, cond, record) {
-    return kindOf(body) === "wheeled" ? recoverWheeled(impulse, dirDeg, overridesOf(body), cond, record)
-      : recoverBiped(impulse, dirDeg, overridesOf(body), cond, record);
+    const kind = kindOf(body);
+    if (kind === "wheeled") return recoverWheeled(impulse, dirDeg, overridesOf(body), cond, record);
+    if (kind === "wheel-legged") return recoverWheeled(impulse, dirDeg, Object.assign({}, WHEEL_LEGGED, overridesOf(body)), cond, record);
+    if (kind === "two-wheeled") return recoverTwoWheeled(impulse, dirDeg, overridesOf(body), cond, record);
+    return recoverBiped(impulse, dirDeg, overridesOf(body), cond, record);
   }
 
   function breakingPoint(body, dirDeg, cond, maxImpulse, iters) {
@@ -210,7 +290,8 @@
   // Row 0 = +vMax forward, column 0 = +vMax toward the robot's left (mirrors capturability_map in Python).
   function capturabilityMap(body, cond, n, vMax) {
     n = n || 41; vMax = vMax || 2;
-    const robot = Object.assign({}, kindOf(body) === "wheeled" ? WHEELED : BIPED, overridesOf(body));
+    const base = { wheeled: WHEELED, "wheel-legged": WHEEL_LEGGED, "two-wheeled": TWO_WHEELED }[kindOf(body)] || BIPED;
+    const robot = Object.assign({}, base, overridesOf(body));
     const m = robot.mass_kg + Object.assign({}, CONDITIONS, cond).payload_kg;
     const grid = [];
     for (let i = 0; i < n; i++) {
@@ -227,6 +308,6 @@
     return grid;
   }
 
-  const api = { capturabilityMap, DIRECTIONS, BIPED, WHEELED, CONDITIONS, recover, recoverBiped, recoverWheeled, breakingPoint, envelope, effective };
+  const api = { capturabilityMap, DIRECTIONS, BIPED, WHEELED, WHEEL_LEGGED, TWO_WHEELED, CONDITIONS, recover, recoverBiped, recoverWheeled, recoverTwoWheeled, breakingPoint, envelope, effective };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.Humanoid = api;
 })(typeof window !== "undefined" ? window : globalThis);

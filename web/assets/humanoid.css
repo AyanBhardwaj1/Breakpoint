@@ -45,9 +45,9 @@
 .hum-jobs h2, .hum-how h2 { font-size: var(--step-lead); letter-spacing: -0.02em; }
 .hum-jobs p { max-width: 80ch; }
 .tablewrap { overflow-x: auto; }
-#jobs-table, #levers-table { width: 100%; border-collapse: collapse; font-size: var(--step-small); }
-#jobs-table th, #jobs-table td, #levers-table th, #levers-table td { text-align: left; padding: 10px 12px 10px 0; border-bottom: 1px solid var(--char-3); vertical-align: top; }
-#jobs-table td.num, #levers-table td.num { font-weight: 800; font-size: var(--step-body); white-space: nowrap; }
+#jobs-table, #levers-table, #chunk-table, #rl-table, #rl-attack, #rl-ood, #rl-est { width: 100%; border-collapse: collapse; font-size: var(--step-small); }
+#jobs-table th, #jobs-table td, #levers-table th, #levers-table td, #chunk-table th, #chunk-table td, #rl-table th, #rl-table td, #rl-attack th, #rl-attack td, #rl-ood th, #rl-ood td, #rl-est th, #rl-est td { text-align: left; padding: 10px 12px 10px 0; border-bottom: 1px solid var(--char-3); vertical-align: top; }
+#jobs-table td.num, #levers-table td.num, #chunk-table td.num, #rl-table td.num, #rl-attack td.num, #rl-ood td.num, #rl-est td.num { font-weight: 800; font-size: var(--step-body); white-space: nowrap; }
 #jobs-table td.bad { color: #ffb08a; }
 .how-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(16px, 3vw, 40px); }
 .how-cols p { line-height: 1.55; }
@@ -82,3 +82,32 @@
 #eps-table th, #eps-table td { text-align: left; padding: 10px 12px 10px 0; border-bottom: 1px solid var(--char-3); vertical-align: top; }
 #eps-table td.num { font-weight: 800; white-space: nowrap; }
 #eps-table td.bad { color: #ffb08a; }
+.k-hybrid { background: #8fd9b6; }
+#h-polar .hybrid { fill: rgba(143, 217, 182, .10); stroke: #8fd9b6; stroke-width: 2; stroke-dasharray: 5 3; }
+.k-two { background: #d7a8f0; }
+#h-polar .two { fill: rgba(215, 168, 240, .08); stroke: #d7a8f0; stroke-width: 2; stroke-dasharray: 2 3; }
+.slider-help { font-size: var(--step-small); line-height: 1.4; margin: -4px 0 4px; opacity: .85; }
+#chunk-table td.bad { color: #ffb08a; }
+#rl-ood td.bad, #rl-est td.bad { color: #ffb08a; }
+/* in-page index: sticky under the app bar, scrolls sideways on phones */
+.hum-index { position: sticky; top: 0; z-index: 4; display: flex; gap: 6px; overflow-x: auto; padding: 10px var(--margin);
+  background: var(--char); border-bottom: 1px solid var(--char-3); scrollbar-width: none; }
+.hum-index::-webkit-scrollbar { display: none; }
+.hum-index a { flex: 0 0 auto; padding: 8px 12px; background: var(--char-2); color: var(--ink-on-dark); text-decoration: none;
+  font: 600 var(--step-small) "Schibsted Grotesk", sans-serif; white-space: nowrap; }
+.hum-index a:hover { background: var(--char-3); }
+.hum-index a:focus-visible { background: var(--char-3); outline: 2px solid var(--orange); outline-offset: -2px; }
+.hum-index a[aria-current="true"] { background: var(--orange); color: var(--ink-on-orange); }
+#lab, .hum-cap h2, .hum-jobs h2, .hum-how h2 { scroll-margin-top: 70px; }
+.chunk-bodies { display: flex; flex-wrap: wrap; gap: 8px; }
+.chunk-bodies button[aria-pressed="true"] { background: var(--orange); color: var(--ink-on-orange); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+#chunk-table td a, #levers-table td a { font-weight: 600; white-space: nowrap; }
+.hum-rl .tablewrap + .lever-note + .tablewrap { margin-top: 10px; }
+.ctrl-pick { margin-top: 6px; }
+#rl-curve { width: 100%; max-width: 760px; height: auto; display: block; }
+#rl-curve .axis { stroke: var(--char-3); }
+#rl-curve .ref { stroke: #8fb7e8; stroke-dasharray: 6 4; }
+#rl-curve .curve { fill: none; stroke: var(--orange); stroke-width: 3; }
+#rl-curve .lbl { fill: var(--ink-on-dark); font: 600 12px "Schibsted Grotesk", sans-serif; }
+.rl-curve figcaption { font-size: var(--step-small); margin-top: 6px; }
