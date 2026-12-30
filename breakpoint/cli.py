@@ -513,7 +513,7 @@ def cmd_fall_predict(a: argparse.Namespace) -> int:
 def cmd_hazards(a: argparse.Namespace) -> int:
     from .hazards import hazard_log, to_markdown
 
-    rows = hazard_log(trials=a.trials, seed=a.seed)
+    rows = hazard_log(trials=a.trials, seed=a.seed, two_wheeled=a.two_wheeled)
     md = to_markdown(rows, a.trials)
     print(md)
     if a.out:
@@ -708,6 +708,7 @@ def main(argv: list[str] | None = None) -> int:
     hz.add_argument("--seed", type=int, default=0)
     hz.add_argument("--out", default="runs/humanoid/hazards.md")
     hz.add_argument("--fail-on-high", action="store_true", help="exit 1 if any hazard rates high")
+    hz.add_argument("--two-wheeled", action="store_true", help="also log the two-wheeled self-balancing body")
     hz.set_defaults(fn=cmd_hazards)
 
     hu = sub.add_parser("humanoid", help="humanoid push recovery: biped, wheeled and wheel-legged envelopes and job odds")

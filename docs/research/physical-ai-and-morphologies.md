@@ -44,7 +44,11 @@ the biped, whose controller rolls its delayed measurement forward (a Smith predi
 job profiles it is close to the biped (tote handling 4.7% against 6.0%, trailer unloading 18.0% against
 17.3%, teleoperated data collection 6.0% against 7.3%), because most job shoves are small; and it is
 blocked by home-care stairs on 35% of routes. A small envelope does not mean high job odds, and the
-reverse: the reason Breakpoint reports both.
+reverse: the reason Breakpoint reports both. In the hazard log (`python -m breakpoint hazards --two-wheeled`,
+`runs/humanoid/hazards_two_wheeled.md`) its falls get two classes of their own: H8, the axle cannot
+accelerate under the capture point in time (5.3% of trailer-unloading shifts, 4.7% of teleoperated data
+collection), and H7, a side shove tips it past a wheel (1.3–2.7% across four jobs). Both are severity 4, so
+even these remote rates rate high, as the wheeled base's tip-over would.
 
 **Mobile manipulation, first step.** A tote held further out shifts the combined centre of mass forward
 (`python -m breakpoint humanoid --payload 20 --reach 0.45`, and the "Held this far out" slider). With
@@ -454,8 +458,8 @@ is enough for a protective stop or a controlled-fall behaviour (hazard H1/H6's m
   adversarial training and loads past 25 kg to it, and publish the result after review.
 - Search for holes faster than a 0.5 N·s brute-force scan (a falsification search), since neither bisection
   nor a coarse grid can certify a non-monotonic success set.
-- Put the two-wheeled balancer in the hazard log, fleet fit and job table (it is in the browser lab and the
-  Python CLI, beside the three shared bodies), and give it a learned balancing policy to audit.
+- Put the two-wheeled balancer in the fleet fit (it is in the browser lab, the job table and, with
+  `hazards --two-wheeled`, the hazard log), and give it a learned balancing policy to audit.
 - Arm motion during a task (a moving centre of mass), not just a static reach, and the lean-back a real
   controller uses to carry a load far out.
 - Chunking with the policy's own inference-time distribution (measured, not a constant).

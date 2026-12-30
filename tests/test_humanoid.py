@@ -431,3 +431,15 @@ def test_delayed_observation_shows_the_measured_state_one_latency_late():
     assert np.allclose(a[4:], b[4:]) and not np.allclose(a[:4], b[:4])
     # and the analytic controller does not read it at all
     assert recover(60.0, 180.0, base, lag).steps == recover(60.0, 180.0, delayed, lag).steps
+
+
+def test_hazard_log_covers_the_two_wheeled_balancer_on_request():
+    from breakpoint.hazards import classify, hazard_log
+
+    # the most specific cause wins: a balancer's sideways tip is not the wheeled base's tip-over
+    assert classify("tipped over sideways: the centre of mass passed a wheel").hid == "H7"
+    assert classify("tipped over: the base could not drive under the capture point").hid == "H5"
+    assert classify("fell: leaned further than the drive could catch").hid == "H8"
+    assert all(r["body"] != "two-wheeled" for r in hazard_log(trials=20, seed=3))  # default unchanged
+    rows = hazard_log(trials=40, seed=3, two_wheeled=True)
+    assert any(r["body"] == "two-wheeled" and r["hazard"] == "H4" and r["job"] == "home care" for r in rows)

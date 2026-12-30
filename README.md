@@ -276,6 +276,7 @@ python -m breakpoint certify --policy gated:runs/v2field/policy_v2field.npz --mi
 python -m breakpoint humanoid --latency-ms 150     # humanoid: biped vs wheeled envelopes and job odds
 python -m breakpoint design                        # which spec change buys the most robustness (paired)
 python -m breakpoint hazards                       # hazard log with measured frequencies
+python -m breakpoint hazards --two-wheeled         # ... with the two-wheeled balancer's own failure classes
 python -m breakpoint episodes --demo 200           # tag teleop demonstrations: clean, lag, near-fall, fall
 python -m breakpoint chunking                      # what open-loop action chunks cost in push recovery
 python -m breakpoint humanoid-rl --mode imitate    # learn stepping by imitation (cloning + DAgger), then audit it

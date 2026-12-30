@@ -39,6 +39,7 @@ python -m breakpoint quantize --policy runs/v2field/policy_v2field.npz --gated -
 python -m breakpoint humanoid --trials 150 --out runs/humanoid/baseline.json
 python -m breakpoint humanoid --trials 150 --two-wheeled --out runs/humanoid/two_wheeled.json
 python -m breakpoint hazards  --out runs/humanoid/hazards.md
+python -m breakpoint hazards  --two-wheeled --out runs/humanoid/hazards_two_wheeled.md
 python -m breakpoint design   --trials 150 --out runs/humanoid/levers.json
 python -m breakpoint fleet    --log runs/fleet/tote-handling.jsonl --out runs/fleet/tote-handling.json
 python -m breakpoint episodes --demo 200 --write-demo runs/episodes/teleop-demo.jsonl --out runs/episodes/teleop-demo.json
