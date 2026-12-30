@@ -2,7 +2,7 @@
 
 A hazard analysis usually starts from a workshop and expert estimates of how often things happen. Here the
 frequencies come from simulation: every failure the humanoid lab records is classified into a hazard, counted
-per job and body (biped or wheeled), given a 95% upper bound, and paired with a mitigation and the exact
+per job and body (biped, wheeled, wheel-legged, and with --two-wheeled the balancer), given a 95% upper bound, and paired with a mitigation and the exact
 command that re-verifies it. Severity is assigned per hazard class (1 = negligible … 4 = severe) the way a
 safety engineer would before review; the point is that the *probability* column is now evidence, not opinion.
 """
@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .evaluate import failure_upper_bound
-from .humanoid import JOBS, Humanoid, WheeledBase, job_risk
+from .humanoid import BODIES, JOBS, job_risk
 
 
 @dataclass(frozen=True)
@@ -54,6 +54,18 @@ HAZARDS = (
                 "python -m breakpoint design  # paired test of each spec change"),
 )
 
+# Failure modes of the two-wheeled balancer (breakpoint/two_wheeled.py), listed only with --two-wheeled.
+HAZARDS = HAZARDS + (
+    HazardClass("H7", "Balancer tips over sideways: a side shove pushes the centre of mass past a wheel",
+                "tipped over sideways", "Tip-over onto a person or rack; it cannot drive sideways to catch itself", 4,
+                "Wider track or a lower centre of mass; keep people off its sides; a stabiliser that deploys on a tip",
+                "python -m breakpoint humanoid --two-wheeled  # side limit = m w x track half-width"),
+    HazardClass("H8", "Balancer falls: the axle cannot accelerate under the capture point in time", "fell",
+                "Fall onto a person, a product or itself", 4,
+                "Motor acceleration headroom, lower centre of mass, control latency well under 50 ms, speed limits near people",
+                "python -m breakpoint humanoid --two-wheeled --latency-ms 100"),
+)
+
 RISK = {  # severity x likelihood band -> risk level, a common 4x4 matrix
     1: ("low", "low", "low", "medium"),
     2: ("low", "low", "medium", "high"),
@@ -74,18 +86,23 @@ def likelihood_band(rate_upper: float) -> int:
 
 
 def classify(reason: str) -> HazardClass | None:
-    for h in HAZARDS:
-        if reason.startswith(h.cause_prefix):
-            return h
-    return None
+    """The hazard whose cause prefix matches the reason most specifically ("tipped over sideways" is H7, not H5)."""
+    matches = [h for h in HAZARDS if reason.startswith(h.cause_prefix)]
+    return max(matches, key=lambda h: len(h.cause_prefix)) if matches else None
 
 
-def hazard_log(trials: int = 150, seed: int = 0) -> list[dict]:
+def hazard_log(trials: int = 150, seed: int = 0, two_wheeled: bool = False) -> list[dict]:
     rows = []
-    bodies = {"biped": Humanoid(), "wheeled": WheeledBase()}
+    bodies = dict(BODIES)
+    risk = {}
+    if two_wheeled:  # the balancer beside the three shared bodies, on the same sampled shifts
+        from .two_wheeled import TWO_WHEELED, job_risk_two_wheeled
+
+        bodies["two-wheeled"] = TWO_WHEELED
+        risk["two-wheeled"] = job_risk_two_wheeled
     for job in JOBS:
         for body_name, body in bodies.items():
-            r = job_risk(job, body, trials=trials, seed=seed)
+            r = risk.get(body_name, job_risk)(job, body, trials=trials, seed=seed)
             for cause, n in r["causes"].items():
                 h = classify(cause)
                 if h is None:
